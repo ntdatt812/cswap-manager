@@ -77,6 +77,13 @@ export function describeAutoReason(reason: string | undefined): string {
     case 'reset-unknown':
     case 'no-comparison':
       return t('usage is not known well enough to decide');
+    // cswap 1.3: the active account's usage cannot be read (often rate-limited).
+    case 'active-usage-stale':
+      return t("the active account's usage cannot be read right now; cswap waits a few checks before moving");
+    case 'active-usage-refreshed':
+      return t("the active account's usage was just read again; the next check decides");
+    case 'no-verified-target':
+      return t("the active account's usage cannot be read, and no other account has a recent reading with room");
     case 'unmanaged-active-account':
       return t('the current Claude login is not managed by cswap');
     case 'no-active-account':

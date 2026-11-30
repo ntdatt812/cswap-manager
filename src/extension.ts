@@ -13,6 +13,8 @@ import { AutoRefreshController } from './vscode/autoRefresh';
 import { AutoSwitchController } from './vscode/autoSwitchController';
 import { registerCommands } from './vscode/commands';
 import { useThemedDialogsOnce } from './vscode/dialogStyle';
+import { SignInRunner } from './vscode/signIn';
+import { supportsSignIn, type CliVersion } from './core/cli/version';
 import { CONFIG_SECTION, ExtensionConfiguration } from './vscode/configuration';
 import { DashboardController } from './vscode/dashboardPanel';
 import { configureLocalization } from './vscode/l10n';
@@ -120,8 +122,19 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     automatic: () => context.extensionMode !== vscode.ExtensionMode.Test && configuration.autoUpdateCswap(),
   });
   const projectAccounts = new ProjectAccounts({ cli, resolver, refreshService, gate, logger, homeDir });
-  const accountAdder = new AccountAdder({ refreshService, managementService, gate, homeDir });
-  const notifications = watchNotifications(context, refreshService, configuration);
+  // Known after an update check; read again when that one is too old for a sign-in, since cswap may
+  // have been upgraded outside the extension since.
+  const cswapVersion = async (): Promise<CliVersion | undefined> => {
+    const known = updateCheck.getState().current;
+    if (supportsSignIn(known)) {
+      return known;
+    }
+    const read = await cli.version();
+    return read.ok ? read.value : known;
+  };
+  const signIn = new SignInRunner({ resolver, refreshService, cswapVersion, homeDir });
+  const accountAdder = new AccountAdder({ refreshService, managementService, gate, homeDir, signIn });
+  const notifications = watchNotifications(context, refreshService, configuration, signIn);
   const cswapInstaller = new CswapInstaller({ resolver, environment: resolverEnvironment, refreshService, logger });
   const usageHistory = new UsageHistoryStore(context.globalStorageUri, refreshService, logger, () => configuration.usageHistory());
   // Out of the way of start-up: one check shortly after activation, then at most daily.
@@ -160,6 +173,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     autoSwitch,
     crossWindow,
     accountAdder,
+    signIn,
     notifications,
     cswapInstaller,
     usageHistory,
@@ -176,7 +190,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         void refreshService.refresh({ trigger: 'configuration', requireFresh: true });
       }
     }),
-    ...registerCommands({ context, cli, resolver, refreshService, switchService, managementService, gate, configuration, accountsView, dashboard, autoSwitch, statusBar, updateCheck, projectAccounts, accountAdder, cswapInstaller, usageHistory, homeDir }),
+    ...registerCommands({ context, cli, resolver, refreshService, switchService, managementService, gate, configuration, accountsView, dashboard, autoSwitch, statusBar, updateCheck, projectAccounts, accountAdder, signIn, cswapInstaller, usageHistory, homeDir }),
   );
 
   return context.extensionMode === vscode.ExtensionMode.Test ? { refreshService, switchService, managementService, accountsView, dashboard, autoSwitch, statusBar, crossWindow, usageHistory, onDidShowPicker } : undefined;

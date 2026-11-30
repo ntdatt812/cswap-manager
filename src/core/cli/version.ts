@@ -15,11 +15,12 @@ export interface CompatibilityAssessment {
 
 /**
  * CLI release lines verified against this extension (source review + live probes, see
- * docs/CLI-CONTRACT.md): 1.1.x was the development baseline, 1.2.0 was re-verified on upgrade.
+ * docs/CLI-CONTRACT.md): 1.1.x was the development baseline, 1.2.0 and 1.3.0 were re-verified.
  */
 export const TESTED_CLI_LINES: ReadonlyArray<{ readonly major: number; readonly minor: number }> = [
   { major: 1, minor: 1 },
   { major: 1, minor: 2 },
+  { major: 1, minor: 3 },
 ];
 
 /** Parses the output of `cswap --version` (observed: `cswap 1.1.0`). */
@@ -45,6 +46,14 @@ export function assessCompatibility(version: CliVersion | undefined): Compatibil
   }
   const tested = TESTED_CLI_LINES.some((line) => line.major === version.major && line.minor === version.minor);
   return { level: tested ? 'tested' : 'untested', version };
+}
+
+/**
+ * `cswap login` (1.3): signs in to an account through Claude Code in a scratch profile and stores it,
+ * leaving the login Claude Code uses alone; `cswap login <slot>` signs a stored account in again.
+ */
+export function supportsSignIn(version: CliVersion | undefined): boolean {
+  return version !== undefined && (version.major > 1 || (version.major === 1 && version.minor >= 3));
 }
 
 /** `1.3` for 1.3.0: a release line, as `TESTED_CLI_LINES` lists them. */

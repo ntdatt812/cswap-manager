@@ -60,6 +60,7 @@
   "command.setThreshold.title": "切り替えのしきい値を設定…",
   "command.clearThreshold.title": "切り替えのしきい値をクリア",
   "command.moveAccount.title": "スロットに移動…",
+  "command.signInAgain.title": "再サインイン…",
   "capabilities.untrustedWorkspaces.description": "制限モードで動作します。機密性の高い設定 (切り替えの確認など) のワークスペースの値は無視されます。",
   "config.language.description": "拡張機能独自の UI (サイド バー、ステータス バー、ダイアログ、ダッシュボード) の言語。`auto` は VS Code の表示言語に従います。コマンド名とこれらの設定は常に VS Code の表示言語に従います。",
   "config.language.auto": "VS Code の表示言語に従います。",

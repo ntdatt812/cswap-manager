@@ -1,11 +1,11 @@
 import type { Account } from './types';
 
 /**
- * Client-side mirror of cswap 1.1.0's own write validator (`models.normalize_account_threshold`).
- * The CLI stays the authority; this gives instant feedback and guarantees no value can be read as a
- * command-line flag.
+ * Client-side mirror of cswap's own write validator (`models.normalize_account_threshold`): 40–99.9
+ * since cswap 1.3 (1.1 and 1.2 refused below 50). The CLI stays the authority; this gives instant
+ * feedback and guarantees no value can be read as a command-line flag.
  */
-export const THRESHOLD_MIN = 50;
+export const THRESHOLD_MIN = 40;
 export const THRESHOLD_MAX = 99.9;
 
 export type Validated<T, P> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly problem: P };

@@ -25,6 +25,7 @@ import { describeCliError } from './messages';
 import { runAccountAction, runDropMove } from './manageFlow';
 import { MOVE_ACCOUNT_TO_COMMAND } from './accountsDragAndDrop';
 import type { AccountAdder } from './addAccountFlow';
+import type { SignInRunner } from './signIn';
 import { exportAccounts, importAccounts, importUsage, saveUsageReadings } from './transferFlow';
 import { t } from './presentation';
 import { openQuickSettings } from './quickSettings';
@@ -46,6 +47,7 @@ export interface CommandDependencies {
   readonly updateCheck: CswapUpdateCheck;
   readonly projectAccounts: ProjectAccounts;
   readonly accountAdder: AccountAdder;
+  readonly signIn: SignInRunner;
   readonly cswapInstaller: CswapInstaller;
   readonly usageHistory: UsageHistoryStore;
   readonly homeDir: string;
@@ -173,6 +175,10 @@ export function registerCommands(deps: CommandDependencies): vscode.Disposable[]
     ),
     vscode.commands.registerCommand('cswapManager.refresh', () => refreshCommand(deps)),
     vscode.commands.registerCommand('cswapManager.addAccount', () => deps.accountAdder.run()),
+    // From an account row (or a notice naming the slot): `cswap login <slot>` in a terminal.
+    vscode.commands.registerCommand('cswapManager.signInAgain', (node?: Pick<NodeModel, 'slot'>) =>
+      node?.slot === undefined ? deps.accountAdder.run() : deps.signIn.start(node.slot),
+    ),
     // Internal (not contributed): a drop in the Accounts view. Arguments are checked again in runDropMove.
     vscode.commands.registerCommand(MOVE_ACCOUNT_TO_COMMAND, (slot: unknown, targetSlot: unknown) =>
       typeof slot === 'number' && typeof targetSlot === 'number' ? runDropMove(deps, slot, targetSlot) : undefined,

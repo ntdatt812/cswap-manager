@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+- **Tested with cswap 1.3**: the 1.3 line is now verified (source compared with 1.2, read-only commands compared on real accounts, the extension-host tests run against it), so automatic cswap updates install 1.3.x and Quick Settings no longer marks it *(not tested yet)*.
+- Switch thresholds accept **40–99.9**, as cswap 1.3 does (per-account and the auto-switch threshold; the weekly threshold stays 50–99.9). cswap 1.1 and 1.2 still refuse values below 50 themselves.
+- **Sign in without leaving your account** (cswap 1.3, `cswap login`): *Add Account › Sign in to another account…* opens a terminal with a sign-in link. Open it in a private browser window, sign in, and paste the code back; Claude Code stays on its current account. The terminal stays open with cswap's result (or the reason it stored nothing), and the extension tells you which account was added, with **Switch to It**.
+- **Sign in again** to an account whose login expired or is about to (`cswap login N`): from *Add Account*, the account's right-click menu (**Sign In Again…**) or the login-expiry notice. It no longer means logging Claude Code itself in to that account with `/login`. API keys and accounts added from a token have no sign-in, so they are not offered. With cswap 1.2 these rows say they need cswap 1.3 and offer the update.
+- **A window past its reset time shows `?%`**, as cswap 1.3's `cswap list` does: until cswap reads the account again, its old percentage belongs to the window that ended. The figure (and its colour) is dropped everywhere: sidebar, switch picker, status bar and dashboard. The row says *reset time passed — refresh to update*.
+- cswap 1.3's new auto-switch reasons are put into words: the active account's usage cannot be read right now (cswap waits a few checks), it was just read again, or no other account has a recent reading with room.
+
 ## 0.14.0 — 2026-11-26
 - **Colours in the switch picker**: accounts near their limit get a yellow icon and accounts at their limit a red one, like the status bar's colours (the current account keeps its check mark, coloured). The picker cannot colour text, so the colour is in the icon. Turn it off under *Quick Settings › Usage colours › Colours in the switch picker* (`cswapManager.display.pickerColors`). Every row's icon now sits in one column.
 - **Calmer confirmations**: every confirmation dialog has its Cancel button in the extension's language (it was VS Code's English *Cancel*), and only steps that delete, overwrite or expose something, or cost money, keep the warning icon; the rest use the information icon. *Turn on automatic account switching?* is shorter and gives the cooldown in minutes (*cooldown 5 min*; menus too).

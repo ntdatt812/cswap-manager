@@ -23,7 +23,10 @@ export type AutoSwitchRuleKey = (typeof AUTO_SWITCH_RULE_KEYS)[number];
 export const AUTO_SWITCH_STRATEGIES = ['best', 'weekly-first', 'consume-first', 'priority-consume-first'] as const;
 export type AutoSwitchStrategy = (typeof AUTO_SWITCH_STRATEGIES)[number];
 
-export const THRESHOLD_RANGE = { min: 50, max: 99.9 } as const;
+/** `autoswitch.threshold`: cswap 1.3 accepts 40–99.9 (1.1 and 1.2 refused below 50; cswap stays the authority). */
+export const THRESHOLD_RANGE = { min: 40, max: 99.9 } as const;
+/** `autoswitch.weeklyThreshold` kept its 50–99.9 range in cswap 1.3. */
+export const WEEKLY_THRESHOLD_RANGE = { min: 50, max: 99.9 } as const;
 export const INTERVAL_MIN_SECONDS = 15;
 export const COOLDOWN_MAX_SECONDS = 86_400;
 export const INTERVAL_MAX_SECONDS = 3_600;
@@ -69,12 +72,13 @@ export function validateRuleInput(key: AutoSwitchRuleKey, input: string): RuleVa
   switch (key) {
     case 'autoswitch.threshold':
     case 'autoswitch.weeklyThreshold': {
-      const range = `${THRESHOLD_RANGE.min}–${THRESHOLD_RANGE.max}`;
+      const limits = key === 'autoswitch.threshold' ? THRESHOLD_RANGE : WEEKLY_THRESHOLD_RANGE;
+      const range = `${limits.min}–${limits.max}`;
       if (!/^\d+(\.\d+)?$/.test(text)) {
         return { ok: false, range };
       }
       const value = Number(text);
-      return value >= THRESHOLD_RANGE.min && value <= THRESHOLD_RANGE.max ? { ok: true, value: String(value) } : { ok: false, range };
+      return value >= limits.min && value <= limits.max ? { ok: true, value: String(value) } : { ok: false, range };
     }
     case 'autoswitch.cooldownSeconds': {
       const range = `0–${COOLDOWN_MAX_SECONDS}`;

@@ -29,12 +29,12 @@ const BASE: Row[] = [
   { number: 3, email: 'carol@example.com', active: true },
 ];
 
-describe('threshold validation (mirrors cswap 1.1.0, matches live probes)', () => {
-  it('accepts thresholds from 50 to 99.9 only', () => {
+describe('threshold validation (mirrors cswap 1.3, matches its source)', () => {
+  it('accepts thresholds from 40 to 99.9 only', () => {
     assert.deepEqual(parseThreshold('85'), { ok: true, value: 85 });
     assert.deepEqual(parseThreshold('99.9'), { ok: true, value: 99.9 });
-    assert.deepEqual(parseThreshold('50'), { ok: true, value: 50 });
-    for (const bad of ['150', '10', '49.99', '100']) {
+    assert.deepEqual(parseThreshold('40'), { ok: true, value: 40 });
+    for (const bad of ['150', '10', '39.99', '100']) {
       assert.deepEqual(parseThreshold(bad), { ok: false, problem: 'out-of-range' }, bad);
     }
     for (const bad of ['', 'abc', '-60', '8e1', '85%', ' NaN']) {
@@ -246,8 +246,11 @@ describe('account actions and context values', () => {
 
   it('encodes state flags for menu when-clauses', () => {
     assert.ok(alice && bob);
-    assert.equal(accountContextValue(alice, false), 'cswap.account:inactive:disabled:threshold');
-    assert.equal(accountContextValue(bob, true), 'cswap.account:active:enabled:nothreshold');
+    assert.equal(accountContextValue(alice, false), 'cswap.account:inactive:disabled:threshold:login');
+    assert.equal(accountContextValue(bob, true), 'cswap.account:active:enabled:nothreshold:login');
+    // cswap login cannot sign in an API key or an account added from a token.
+    assert.equal(accountContextValue({ ...bob, usageStatus: 'api_key' }, true), 'cswap.account:active:enabled:nothreshold:nologin');
+    assert.equal(accountContextValue({ ...bob, email: 'setup-token-2@token.local' }, true), 'cswap.account:active:enabled:nothreshold:nologin');
   });
 
   it('accepts only allow-listed management messages from the webview', () => {

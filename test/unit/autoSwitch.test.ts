@@ -95,6 +95,9 @@ describe('auto-switch rule validation (matches cswap config set)', () => {
   it('accepts the documented ranges and strategies', () => {
     assert.deepEqual(validateRuleInput('autoswitch.threshold', '85'), { ok: true, value: '85' });
     assert.deepEqual(validateRuleInput('autoswitch.weeklyThreshold', '97.5'), { ok: true, value: '97.5' });
+    // cswap 1.3 lowered the switch threshold's floor to 40; the weekly line kept 50.
+    assert.deepEqual(validateRuleInput('autoswitch.threshold', '40'), { ok: true, value: '40' });
+    assert.deepEqual(validateRuleInput('autoswitch.weeklyThreshold', '45'), { ok: false, range: '50–99.9' });
     assert.deepEqual(validateRuleInput('autoswitch.intervalSeconds', '15'), { ok: true, value: '15' });
     assert.deepEqual(validateRuleInput('autoswitch.cooldownSeconds', '0'), { ok: true, value: '0' });
     assert.deepEqual(validateRuleInput('autoswitch.strategy', 'consume-first'), { ok: true, value: 'consume-first' });
@@ -104,6 +107,8 @@ describe('auto-switch rule validation (matches cswap config set)', () => {
     for (const [key, value] of [
       ['autoswitch.threshold', '150'],
       ['autoswitch.threshold', '10'],
+      ['autoswitch.threshold', '39.9'],
+      ['autoswitch.weeklyThreshold', '45'],
       ['autoswitch.threshold', '-90'],
       ['autoswitch.intervalSeconds', '5'],
       ['autoswitch.cooldownSeconds', '1.5'],

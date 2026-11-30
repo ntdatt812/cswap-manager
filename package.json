@@ -368,6 +368,11 @@
         "category": "Cswap"
       },
       {
+        "command": "cswapManager.signInAgain",
+        "title": "%command.signInAgain.title%",
+        "category": "Cswap"
+      },
+      {
         "command": "cswapManager.autoSwitch",
         "title": "%command.autoSwitch.title%",
         "category": "Cswap",
@@ -588,6 +593,10 @@
         {
           "command": "cswapManager.moveAccount",
           "when": "false"
+        },
+        {
+          "command": "cswapManager.signInAgain",
+          "when": "false"
         }
       ],
       "view/item/context": [
@@ -640,6 +649,11 @@
           "command": "cswapManager.moveAccount",
           "when": "view == cswapManager.accounts && viewItem =~ /^cswap\\.account:/",
           "group": "4_organize@2"
+        },
+        {
+          "command": "cswapManager.signInAgain",
+          "when": "view == cswapManager.accounts && viewItem =~ /^cswap\\.account:.*:login(:|$)/",
+          "group": "5_login@1"
         },
         {
           "command": "cswapManager.removeAccount",

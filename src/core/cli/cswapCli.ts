@@ -115,6 +115,17 @@ export function addArgs(options: { readonly slot?: number }): readonly string[] 
   return isValidSlot(options.slot) ? ['add', '--slot', String(options.slot)] : undefined;
 }
 
+/**
+ * `cswap login` arguments: a new account, or a validated slot to sign in again. The sign-in itself
+ * happens in the terminal (a link to open, a code to paste back), so this only names the target.
+ */
+export function signInArgs(slot?: number): readonly string[] | undefined {
+  if (slot === undefined) {
+    return ['login'];
+  }
+  return isValidSlot(slot) ? ['login', String(slot)] : undefined;
+}
+
 export type TokenKind = 'setup-token' | 'api-key';
 
 /** OAuth prefixes from cswap's `credentials._OAUTH_TOKEN_PREFIXES`; any other `sk-ant-` value is an API key. */
@@ -161,7 +172,7 @@ export function addTokenArgs(options: { readonly slot?: number; readonly email?:
 }
 
 /**
- * Builds arguments only from validated values (positive integer slots, a threshold inside 50–99.9, a
+ * Builds arguments only from validated values (positive integer slots, a threshold inside 40–99.9, a
  * priority inside 0–1000), so no argument can ever be read as a flag.
  */
 export function manageArgs(operation: ManageOperation): readonly string[] | undefined {

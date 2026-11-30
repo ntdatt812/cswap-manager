@@ -1,13 +1,18 @@
 import * as vscode from 'vscode';
 import { isValidTokenEmail, tokenKind, type TokenKind } from '../core/cli/cswapCli';
 import type { AccountsSnapshot } from '../core/model/types';
+import { canSignInAgain } from '../core/presentation/accountActions';
+import { loginDue, slotLabel } from '../core/presentation/accountTree';
 import { renewedLoginSlot } from '../core/presentation/snapshotChanges';
+import { sanitizeLabel } from '../core/presentation/statusBar';
+import { usageStatusText } from '../core/presentation/usageStatus';
 import type { AddOutcome, ManagementService } from '../core/service/managementService';
 import type { OperationGate } from '../core/service/operationGate';
 import type { RefreshService } from '../core/service/refreshService';
 import { confirm } from './confirm';
 import { describeCliError, showBusy, showCliFailure } from './messages';
 import { t } from './presentation';
+import type { SignInRunner } from './signIn';
 import { onFocusedSnapshotChange } from './snapshotTransitions';
 
 export interface AddAccountDependencies {
@@ -15,6 +20,8 @@ export interface AddAccountDependencies {
   readonly managementService: ManagementService;
   readonly gate: OperationGate;
   readonly homeDir: string;
+  /** `cswap login` (cswap 1.3): adds or signs in again without touching Claude Code's login. */
+  readonly signIn: Pick<SignInRunner, 'available' | 'start'>;
 }
 
 /** Free slots: gaps first, then the next number after the highest slot. */
@@ -34,8 +41,10 @@ export function freeSlots(usedSlots: readonly number[], count = 5): number[] {
  * appears by itself when Claude Code is logged in to an account cswap does not manage yet (right
  * after `/login` with a new account).
  *
- * cswap can store only the login Claude Code uses right now (`cswap add`), or a setup-token / API key
- * pasted by the user (`cswap add-token`, token sent on stdin only and never kept).
+ * cswap stores the login Claude Code uses right now (`cswap add`), a setup-token / API key pasted by
+ * the user (`cswap add-token`, token sent on stdin only and never kept), or, from cswap 1.3, an
+ * account signed in through Claude Code in a terminal (`cswap login`), which leaves the active login
+ * alone.
  */
 export class AccountAdder implements vscode.Disposable {
   /** Flows of this class running: the automatic offer waits rather than stacking a second dialog. */
@@ -59,25 +68,74 @@ export class AccountAdder implements vscode.Disposable {
 
   private async chooseWay(): Promise<void> {
     const snapshot = this.deps.refreshService.getState().snapshot;
+    // The picker shows at once (busy) while cswap's version decides whether `cswap login` is there.
+    const items = this.deps.signIn.available().then((canSignIn) => this.ways(snapshot, canSignIn));
+    const picked = await vscode.window.showQuickPick(items, { title: t('Add an account to cswap') });
+    await picked?.run();
+  }
+
+  private ways(snapshot: AccountsSnapshot | undefined, canSignIn: boolean): Array<vscode.QuickPickItem & { readonly run: () => Promise<void> | void }> {
     const activeSlot = snapshot?.active.slot;
-    const items: Array<vscode.QuickPickItem & { readonly run: () => Promise<void> | void }> = [
+    const signIn = {
+      label: `$(sign-in) ${t('Sign in to another account…')}`,
+      detail: t('Claude Code stays on its current account. A terminal shows a link to open in a private browser window.'),
+      run: () => this.deps.signIn.start(),
+    };
+    return [
       ...(snapshot?.active.activeUnmanaged === true
         ? [{ label: `$(add) ${t('Add the account Claude Code is logged in to')}`, detail: t('cswap does not manage this login yet.'), run: () => this.addCurrentLogin() }]
         : []),
-      { label: `$(sign-in) ${t('Log in to a new account…')}`, detail: t('Use /login in Claude Code; the extension then offers to add it. The usual way.'), run: () => this.guideLogin() },
+      ...(canSignIn ? [signIn] : []),
+      canSignIn
+        ? {
+            label: `$(account) ${t('Log in with /login in Claude Code…')}`,
+            detail: t('Claude Code moves to the new account; the extension then offers to add it.'),
+            run: () => this.guideLogin(),
+          }
+        : { label: `$(sign-in) ${t('Log in to a new account…')}`, detail: t('Use /login in Claude Code; the extension then offers to add it. The usual way.'), run: () => this.guideLogin() },
       { label: `$(key) ${t('Paste a setup-token or API key…')}`, detail: t('Claude Code keeps its current login. Create a setup-token with "claude setup-token".'), run: () => this.addToken() },
-      ...(activeSlot === undefined
-        ? []
-        : [
+      ...(canSignIn
+        ? [
             {
-              label: `$(sync) ${t('Refresh the stored login of slot {0}', activeSlot)}`,
-              detail: t('After logging in to this account again with /login, for example when its login is about to expire.'),
-              run: () => this.refreshStoredLogin(),
+              label: `$(sync) ${t('Sign in to an account again…')}`,
+              detail: t('For a login that expired or is about to. Claude Code stays on its current account.'),
+              run: () => this.signInAgain(snapshot),
             },
-          ]),
+          ]
+        : activeSlot === undefined
+          ? []
+          : [
+              {
+                label: `$(sync) ${t('Refresh the stored login of slot {0}', activeSlot)}`,
+                detail: t('After logging in to this account again with /login, for example when its login is about to expire.'),
+                run: () => this.refreshStoredLogin(),
+              },
+            ]),
+      // Older cswap: the row says what it needs, and picking it offers the update.
+      ...(canSignIn ? [] : [{ ...signIn, description: t('needs cswap 1.3') }]),
     ];
-    const picked = await vscode.window.showQuickPick(items, { title: t('Add an account to cswap') });
-    await picked?.run();
+  }
+
+  /** Picks a stored account (those cswap can sign in again) and runs `cswap login <slot>`. */
+  private async signInAgain(snapshot: AccountsSnapshot | undefined): Promise<void> {
+    const now = Date.now();
+    const accounts = (snapshot?.accounts ?? []).filter((account) => canSignInAgain(account));
+    if (accounts.length === 0) {
+      void vscode.window.showInformationMessage(t('No account here can be signed in again: API keys and accounts added from a token have no sign-in.'));
+      return;
+    }
+    const picked = await vscode.window.showQuickPick(
+      accounts.map((account) => ({
+        label: sanitizeLabel(slotLabel(account, t)),
+        description:
+          account.usageStatus === 'relogin_required' ? usageStatusText(account.usageStatus, t) : loginDue(account, now) === undefined ? undefined : t('Re-login due'),
+        slot: account.slot,
+      })),
+      { title: t('Sign in to an account again') },
+    );
+    if (picked !== undefined) {
+      await this.deps.signIn.start(picked.slot);
+    }
   }
 
   /**

@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import type { Account } from '../core/model/types';
+import { canSignInAgain } from '../core/presentation/accountActions';
 import { accountName } from '../core/presentation/accountTree';
 import { compactDuration, formatPercent, windowLabel } from '../core/presentation/format';
 import {
@@ -18,6 +19,7 @@ import { neutralizeLinks } from '../core/security/redact';
 import type { RefreshService } from '../core/service/refreshService';
 import type { ExtensionConfiguration } from './configuration';
 import { formatDateTime, t } from './presentation';
+import type { SignInRunner } from './signIn';
 import { onFocusedSnapshotChange } from './snapshotTransitions';
 
 /** Notices already shown (no emails: accounts are named by a short hash). */
@@ -31,10 +33,15 @@ const SHOWN_KEY = 'cswapManager.notifications.shown';
  * - `cswapManager.notifyAtUsage` (90% by default): the active account's limiting window reached the
  *   level, while automatic switching is not on.
  * - `cswapManager.notifyLoginExpiry` (on by default): a stored login expires within three days, or
- *   has expired.
+ *   has expired; with cswap 1.3 it offers to sign that account in again (`cswap login <slot>`).
  * The last two are shown once (per account, window or phase, and time), remembered across reloads.
  */
-export function watchNotifications(context: vscode.ExtensionContext, refreshService: RefreshService, configuration: ExtensionConfiguration): vscode.Disposable {
+export function watchNotifications(
+  context: vscode.ExtensionContext,
+  refreshService: RefreshService,
+  configuration: ExtensionConfiguration,
+  signIn?: Pick<SignInRunner, 'available' | 'start'>,
+): vscode.Disposable {
   const shown = new ShownNotices(context.globalState);
   return onFocusedSnapshotChange(refreshService, (previous, current) => {
     const now = Date.now();
@@ -52,7 +59,7 @@ export function watchNotifications(context: vscode.ExtensionContext, refreshServ
     if (configuration.notifyLoginExpiry()) {
       for (const reminder of loginReminders(current, now)) {
         if (shown.once(reminder.notice, now)) {
-          announceLogin(reminder, now);
+          void announceLogin(reminder, now, signIn);
         }
       }
     }
@@ -109,17 +116,31 @@ function announceUsage(alert: UsageAlert, configuration: ExtensionConfiguration)
   });
 }
 
-function announceLogin(reminder: LoginReminder, now: number): void {
+async function announceLogin(reminder: LoginReminder, now: number, signIn: Pick<SignInRunner, 'available' | 'start'> | undefined): Promise<void> {
   const name = shownName(reminder.account);
   const slot = reminder.account.slot;
+  // cswap 1.3 signs the account in again in a terminal, leaving Claude Code's own login alone.
+  const canSignIn = signIn !== undefined && canSignInAgain(reminder.account) && (await signIn.available());
+  const again = t('Sign In Again');
+  const buttons = canSignIn ? [again] : [];
+  let choice: string | undefined;
   if (reminder.phase === 'expired') {
-    void vscode.window.showWarningMessage(
-      t('The login of {0} (slot {1}) has expired. Log in to it again with /login in Claude Code; the extension then stores the new login.', name, slot),
+    choice = await vscode.window.showWarningMessage(
+      canSignIn
+        ? t('The login of {0} (slot {1}) has expired. Sign in to it again; Claude Code can stay on its current account.', name, slot)
+        : t('The login of {0} (slot {1}) has expired. Log in to it again with /login in Claude Code; the extension then stores the new login.', name, slot),
+      ...buttons,
     );
-    return;
+  } else {
+    const when = t('in {0} ({1})', compactDuration(reminder.expiresAt - now), formatDateTime(reminder.expiresAt));
+    choice = await vscode.window.showInformationMessage(
+      canSignIn
+        ? t('The login of {0} (slot {1}) expires {2}. Sign in to it again; Claude Code can stay on its current account.', name, slot, when)
+        : t('The login of {0} (slot {1}) expires {2}. Log in to it again with /login in Claude Code; the extension then stores the new login.', name, slot, when),
+      ...buttons,
+    );
   }
-  const when = t('in {0} ({1})', compactDuration(reminder.expiresAt - now), formatDateTime(reminder.expiresAt));
-  void vscode.window.showInformationMessage(
-    t('The login of {0} (slot {1}) expires {2}. Log in to it again with /login in Claude Code; the extension then stores the new login.', name, slot, when),
-  );
+  if (choice === again) {
+    await signIn?.start(slot);
+  }
 }

@@ -7,8 +7,8 @@ import * as vscode from 'vscode';
  * current folder out of that search.
  */
 export function createGuardedTerminal(options: vscode.TerminalOptions): vscode.Terminal {
-  return vscode.window.createTerminal({
-    ...options,
-    ...(process.platform === 'win32' ? { env: { ...options.env, NoDefaultCurrentDirectoryInExePath: '1' } } : {}),
-  });
+  return vscode.window.createTerminal({ ...options, env: { ...options.env, ...GUARDED_ENV } });
 }
+
+/** What every program the extension starts in a terminal or a task gets added to its environment. */
+export const GUARDED_ENV: Readonly<Record<string, string>> = process.platform === 'win32' ? { NoDefaultCurrentDirectoryInExePath: '1' } : {};

@@ -60,6 +60,7 @@
   "command.setThreshold.title": "設定切換臨界值…",
   "command.clearThreshold.title": "清除切換臨界值",
   "command.moveAccount.title": "移至槽位…",
+  "command.signInAgain.title": "重新登入…",
   "capabilities.untrustedWorkspaces.description": "可在受限模式下運作；敏感設定（例如切換確認）的工作區值會被忽略。",
   "config.language.description": "延伸模組本身介面的語言（側邊欄、狀態列、對話方塊、儀表板）。`auto` 會跟隨 VS Code 的顯示語言。命令標題與這些設定一律跟隨 VS Code 的顯示語言。",
   "config.language.auto": "跟隨 VS Code 的顯示語言。",

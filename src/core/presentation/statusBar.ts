@@ -17,6 +17,7 @@ import {
 import { compactDuration, epochOf, formatPercent, usageAgeMs, usageBar, windowLabel, type BarStyle, type UsageLevel } from './format';
 import type { UsageWindow } from '../model/types';
 import { countdownText } from '../../shared/countdown';
+import { withoutPassedResets } from './passedResets';
 
 export type StatusBarMode = 'slot' | 'slotUsage' | 'nameUsage' | 'custom' | 'hidden';
 export const STATUS_BAR_MODES: readonly StatusBarMode[] = ['slotUsage', 'slot', 'nameUsage', 'custom', 'hidden'];
@@ -195,7 +196,7 @@ export function buildStatusBarModel(state: AccountsState, options: StatusBarOpti
     return undefined;
   }
   const { t } = options;
-  const snapshot = state.snapshot;
+  const snapshot = state.snapshot === undefined ? undefined : withoutPassedResets(state.snapshot, options.now);
   const account = snapshot === undefined ? undefined : activeAccount(snapshot);
   const tooltip = tooltipFor(account, state, options);
 

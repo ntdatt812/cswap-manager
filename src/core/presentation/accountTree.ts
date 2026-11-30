@@ -25,6 +25,7 @@ import {
 } from './format';
 import { countdownText } from '../../shared/countdown';
 import { reportedWindowKeys } from './limits';
+import { resetPassed, withoutPassedResets } from './passedResets';
 
 /** Localization hook: `{0}`-style placeholders, as in `vscode.l10n.t`. */
 export type Translate = (message: string, ...args: Array<string | number | boolean>) => string;
@@ -238,7 +239,12 @@ function metricsNode(
     kind,
     slot,
     label: metrics.pct === undefined ? label : `${usageBar(metrics.pct, 10, options.barStyle)} ${alignedPercent(metrics.pct, columns)} · ${label}`,
-    ...(metrics.pct === undefined ? { description: options.t('usage unknown') } : reset === undefined ? {} : { description: reset }),
+    // A window past its reset has no figure; saying so beats "usage unknown".
+    ...(metrics.pct === undefined
+      ? { description: reset !== undefined && resetPassed(metrics.resetsAt, options.now) ? reset : options.t('usage unknown') }
+      : reset === undefined
+        ? {}
+        : { description: reset }),
     icon: { id: kind === 'window' ? 'dashboard' : 'layers', ...(color ? { color } : {}) },
     tooltip: { title: label, rows: metricsRows(metrics, options) },
     contextValue: `cswap.${kind}`,
@@ -503,7 +509,8 @@ export function visibleAccounts(snapshot: AccountsSnapshot, sortOrder: SortOrder
   return sortAccounts(filtered, sortOrder);
 }
 
-export function buildAccountNodes(snapshot: AccountsSnapshot, options: TreeBuildOptions): NodeModel[] {
+export function buildAccountNodes(read: AccountsSnapshot, options: TreeBuildOptions): NodeModel[] {
+  const snapshot = withoutPassedResets(read, options.now);
   const accounts = visibleAccounts(snapshot, options.sortOrder, options.filter);
   const columns = rowColumns(accounts);
   return accounts.map((account) => buildAccountNode(account, snapshot, options, columns));

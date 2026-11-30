@@ -14,6 +14,7 @@ import {
 import { epochOf, formatPercent, maxUsagePct, padDigits, usageAgeMs, usageBar } from './format';
 import { sanitizeLabel } from './statusBar';
 import { usageStatusText } from './usageStatus';
+import { withoutPassedResets } from './passedResets';
 
 export type QuickSwitchAction =
   | { readonly kind: 'strategy'; readonly strategy: SwitchStrategy }
@@ -142,8 +143,9 @@ const missingLast = (value: number | undefined): number => value ?? Number.POSIT
  * remains searchable. Each account shows a usage bar per window with the next reset; plan,
  * per-model usage and data age sit on the secondary line.
  */
-export function buildQuickSwitchItems(snapshot: AccountsSnapshot, options: PresentationOptions): QuickSwitchItemModel[] {
+export function buildQuickSwitchItems(read: AccountsSnapshot, options: PresentationOptions): QuickSwitchItemModel[] {
   const { t, now } = options;
+  const snapshot = withoutPassedResets(read, now);
   const groups: Record<QuickSwitchGroup, Account[]> = { current: [], available: [], atLimit: [], other: [] };
   for (const account of snapshot.accounts) {
     groups[quickSwitchGroup(account, snapshot.active.slot === account.slot, options)].push(account);

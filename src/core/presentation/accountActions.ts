@@ -91,5 +91,18 @@ export function accountContextValue(account: Account, active: boolean): string {
     active ? 'active' : 'inactive',
     account.disabled === true ? 'disabled' : 'enabled',
     account.threshold !== undefined ? 'threshold' : 'nothreshold',
+    canSignInAgain(account) ? 'login' : 'nologin',
   ].join(':');
+}
+
+/** The address cswap gives an account added from a token that names no account of its own. */
+export const TOKEN_PLACEHOLDER_DOMAIN = '@token.local';
+
+/**
+ * Whether `cswap login <slot>` can sign the account in again: it refuses an API key (nothing to sign
+ * in to) and an account added from a token, which records no account to sign in as.
+ */
+export function canSignInAgain(account: Account): boolean {
+  const email = account.email?.toLowerCase();
+  return email !== undefined && !email.endsWith(TOKEN_PLACEHOLDER_DOMAIN) && account.usageStatus !== 'api_key';
 }

@@ -38,6 +38,7 @@ import { buildCapacity, buildInsights, buildTimeline } from './dashboardInsights
 import { autoSwitchModeLabel, autoSwitchStrategyLabel } from './quickSettings';
 import { fullestWindow } from './statusBar';
 import { usageStatusText, usageStatusTone } from './usageStatus';
+import { accountWithoutPassedResets, withoutPassedResets } from './passedResets';
 
 export interface DashboardOptions extends PresentationOptions {
   readonly freshness: FreshnessAssessment;
@@ -349,8 +350,9 @@ function historySection(account: Account, options: DashboardOptions): DetailSect
   return { key: 'history', title: options.t('Last 7 days'), meters: [], sparklines: keys.map((windowKey) => sparkline(windowKey, points, options)), facts: [] };
 }
 
-export function buildAccountDetail(account: Account, snapshot: AccountsSnapshot, options: DashboardOptions): AccountDetail {
+export function buildAccountDetail(read: Account, snapshot: AccountsSnapshot, options: DashboardOptions): AccountDetail {
   const { t } = options;
+  const account = accountWithoutPassedResets(read, options.now);
   const active = snapshot.active.slot === account.slot;
   const badges: Badge[] = [];
   if (active) {
@@ -492,7 +494,7 @@ function autoSwitchOverview(options: DashboardOptions): AutoSwitchOverview | und
 
 export function buildDashboardModel(state: AccountsState, options: DashboardOptions): DashboardModel {
   const { t } = options;
-  const snapshot = state.snapshot;
+  const snapshot = state.snapshot === undefined ? undefined : withoutPassedResets(state.snapshot, options.now);
   const busy = state.refreshing || options.switching;
   const strings = dashboardStrings(t);
   const freshness = freshnessOf(state, options);
