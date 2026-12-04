@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.1 — 2026-12-04
 - **Tested with cswap 1.4**: the 1.4 line is verified (source compared with 1.3; the JSON, the text lines the extension reads and the auto-switch events are unchanged; the extension-host tests pass against it), so automatic cswap updates install 1.4.x and Quick Settings no longer marks it *(not tested yet)*. cswap 1.4 also makes **Open Claude Code as This Account…** safer: `cswap run <slot>` refuses to start when the slot was renumbered meanwhile, instead of starting another account.
 
 ## 0.15.0 — 2026-11-30
