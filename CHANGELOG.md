@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **Tested with cswap 1.4**: the 1.4 line is verified (source compared with 1.3; the JSON, the text lines the extension reads and the auto-switch events are unchanged; the extension-host tests pass against it), so automatic cswap updates install 1.4.x and Quick Settings no longer marks it *(not tested yet)*. cswap 1.4 also makes **Open Claude Code as This Account…** safer: `cswap run <slot>` refuses to start when the slot was renumbered meanwhile, instead of starting another account.
+
 ## 0.15.0 — 2026-11-30
 - **Tested with cswap 1.3**: the 1.3 line is now verified (source compared with 1.2, read-only commands compared on real accounts, the extension-host tests run against it), so automatic cswap updates install 1.3.x and Quick Settings no longer marks it *(not tested yet)*.
 - Switch thresholds accept **40–99.9**, as cswap 1.3 does (per-account and the auto-switch threshold; the weekly threshold stays 50–99.9). cswap 1.1 and 1.2 still refuse values below 50 themselves.

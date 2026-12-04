@@ -224,14 +224,14 @@ suite('cswap update (fakes, extension host)', () => {
   });
 
   test('asks first, with a note, for a release line it was not tested with', async () => {
-    const { check, calls } = fixture({ latest: '1.4.0' });
+    const { check, calls } = fixture({ latest: '1.5.0' });
     await check.check(true);
     assert.ok(await waitFor(() => messages.shown.length > 0));
     assert.deepEqual(messages.shown, [
       {
         level: 'info',
         message:
-          'cswap 1.4.0 is available (you have 1.2.0). Cswap Manager has not been tested with cswap 1.4 yet, so it was not installed automatically; some features may not work with it.',
+          'cswap 1.5.0 is available (you have 1.2.0). Cswap Manager has not been tested with cswap 1.5 yet, so it was not installed automatically; some features may not work with it.',
         buttons: ['Update anyway', 'Skip this version'],
       },
     ]);
