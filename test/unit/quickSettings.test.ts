@@ -154,7 +154,8 @@ describe('quick settings rows', () => {
     // A release line the extension was not tested with is marked.
     assert.equal(row({ cswapVersion: v('1.2.0'), cswapLatest: v('1.3.0') }), '1.2.0 · 1.3.0 available · updates automatically', '1.3 was verified');
     assert.equal(row({ cswapVersion: v('1.2.0'), cswapLatest: v('1.4.0') }), '1.2.0 · 1.4.0 available · updates automatically', '1.4 was verified');
-    assert.equal(row({ cswapVersion: v('1.2.0'), cswapLatest: v('1.5.0') }), '1.2.0 · 1.5.0 available (not tested yet) · updates automatically');
+    assert.equal(row({ cswapVersion: v('1.2.0'), cswapLatest: v('1.5.0') }), '1.2.0 · 1.5.0 available · updates automatically', '1.5 was verified');
+    assert.equal(row({ cswapVersion: v('1.2.0'), cswapLatest: v('1.6.0') }), '1.2.0 · 1.6.0 available (not tested yet) · updates automatically');
     assert.equal(cswapVersionText(v('1.3.0'), v('1.3.1'), t), '1.3.0 · 1.3.1 available', 'a patch of the line in use is not marked');
     assert.equal(row({ cswapVersion: v('1.2.0'), cswapUpdates: { daily: true, automatic: false } }), '1.2.0 · asks before updating');
     assert.equal(row({ cswapVersion: v('1.2.0'), cswapUpdates: { daily: false, automatic: true } }), '1.2.0 · not checked daily');

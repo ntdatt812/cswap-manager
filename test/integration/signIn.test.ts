@@ -13,6 +13,14 @@ const STAND_IN = process.platform === 'win32' ? 'C:\\Windows\\System32\\whoami.e
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * The sign-in's own messages. The extension itself runs in the same host on the machine's real
+ * accounts, so its other notices (a login expiring soon, for one) can arrive while the stub listens.
+ */
+function signInMessages(messages: readonly string[]): string[] {
+  return messages.filter((message) => /^(Signing in from Cswap Manager|Added .* to cswap\.|Signed in to .* again)/.test(message));
+}
+
 function runner(version: string): { runner: SignInRunner; messages: string[]; refreshes: () => number; restore: () => void } {
   const window = vscode.window as unknown as { showInformationMessage: (...args: unknown[]) => Thenable<unknown> };
   const original = window.showInformationMessage;
@@ -54,7 +62,7 @@ suite('cswap login (stand-in cswap, extension host)', () => {
     const listener = vscode.tasks.onDidStartTask(() => (started = true));
     try {
       await signIn.start(3);
-      assert.deepEqual(messages, ['Signing in from Cswap Manager needs cswap 1.3 or newer (installed: 1.2.0).']);
+      assert.deepEqual(signInMessages(messages), ['Signing in from Cswap Manager needs cswap 1.3 or newer (installed: 1.2.0).']);
       await pause(500);
       assert.equal(started, false);
     } finally {
@@ -90,7 +98,7 @@ suite('cswap login (stand-in cswap, extension host)', () => {
       assert.equal(terminal.exitStatus, undefined);
       // The list is read again; with nothing new, nothing is announced (cswap said why in the terminal).
       assert.ok(refreshes() >= 1);
-      assert.deepEqual(messages, []);
+      assert.deepEqual(signInMessages(messages), []);
       terminal.dispose();
     } finally {
       restore();

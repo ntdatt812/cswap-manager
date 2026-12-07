@@ -133,6 +133,13 @@ Checked before upgrading the user's install, as for 1.3: the 1.4.0 wheel from Py
 - **Live probes (read-only, 1.3.0 vs 1.4.0 on the same accounts):** `list --json` (39 key paths), `status --json` (28) and `config --json list` (10) have identical shapes; `auto --once --json --dry-run` prints the same `poll` / `switch` (dry run) events with the same keys; `priority` and `map` parse the same; `--version` prints `cswap 1.4.0`. The extension-host suite (30 tests, including the real-CLI ones) passes with 1.4.0 first on PATH.
 - Result: the 1.4 line is marked **tested**.
 
+## cswap 1.5.0 re-verification (2026-12-07)
+Checked before upgrading the user's install, as for 1.3 and 1.4: the 1.5.0 wheel from PyPI (SHA-256 `73406bd4…6b16`, as PyPI lists it) was unpacked and diffed against the installed 1.4.0 source, then installed into a separate uv tool folder for live read-only probes; the user's own cswap stayed on 1.4.0.
+- **Source diff 1.4.0 → 1.5.0:** `json_output.py`, `autoswitch.py`, `settings.py`, `models.py`, `usage_store.py`, `signin.py`, `session.py` and `transfer.py` unchanged; schema versions unchanged; no migration. New `desktop.py` and commands `cswap desktop [N] [--delete]` (a Claude Desktop window per account, experimental) and `cswap rc N` (`run N -- remote-control`), neither used by the extension. `switcher.py`/`oauth.py`: an idle account's token is refreshed only after the usage endpoint refuses it (30 s timeout instead of 10 s); the active login is refreshed by the account ids it carries even when `~/.claude.json` names another account. No argument the extension passes was removed or changed.
+- **Text the extension parses:** the lines read from `add`, `add-token`, `login`, `remove`, `export`, `import`, `import-usage`, `map` and `priority` are printed exactly as in 1.4.0 (one new "Cancelled" belongs to `desktop --delete`).
+- **Live probes (read-only, 1.4.0 vs 1.5.0 on the same accounts):** `list --json` (39 key paths), `status --json` (28), `config --json list` (10) and the `auto --once --json --dry-run` events (21) have identical shapes; `priority` and `map` parse the same; `--version` prints `cswap 1.5.0`. The extension-host suite (30 tests, including the real-CLI ones) passes with 1.5.0 first on PATH.
+- Result: the 1.5 line is marked **tested**.
+
 ## Safety
 Do not invoke purge. Never pass an add-token token as a process argument (the extension uses `add-token -` and stdin). Avoid exposing token diagnostics. For risky commands, require explicit confirmation and preview.
 

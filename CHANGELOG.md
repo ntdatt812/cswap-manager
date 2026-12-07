@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **Tested with cswap 1.5**: the 1.5 line is verified (source compared with 1.4; the JSON, the text lines the extension reads and the auto-switch events are unchanged; the extension-host tests pass against it), so automatic cswap updates install 1.5.x and Quick Settings no longer marks it *(not tested yet)*. cswap 1.5 also refreshes an idle account's login only after the usage endpoint refuses it, so fewer logins are lost on a slow network.
+
 ## 0.15.1 — 2026-12-04
 - **Tested with cswap 1.4**: the 1.4 line is verified (source compared with 1.3; the JSON, the text lines the extension reads and the auto-switch events are unchanged; the extension-host tests pass against it), so automatic cswap updates install 1.4.x and Quick Settings no longer marks it *(not tested yet)*. cswap 1.4 also makes **Open Claude Code as This Account…** safer: `cswap run <slot>` refuses to start when the slot was renumbered meanwhile, instead of starting another account.
 
