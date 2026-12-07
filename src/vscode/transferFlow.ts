@@ -21,6 +21,17 @@ export interface TransferDependencies {
 
 const JSON_FILES = { JSON: ['json'] };
 
+/**
+ * An exported login is a copy of one login, whose refresh token is single-use: whichever computer
+ * renews it first leaves the other's copy unusable ("re-login needed"). Signing in on each computer
+ * gives each its own login.
+ */
+function oneComputerAtATime(): string {
+  return t(
+    'Use each account on one computer at a time: both copies share one login, and when one computer renews it, the copy on the other stops working and needs signing in again. To use an account on both computers, sign in to it on each one (Add Account › Sign in to another account…).',
+  );
+}
+
 /** A file the user picked, on this computer: cswap gets its path. */
 interface LocalFile {
   readonly uri: vscode.Uri;
@@ -104,9 +115,12 @@ export async function exportAccounts(deps: TransferDependencies, slot?: number):
   const choice = await confirm(
     {
       question: account === undefined ? t('Export the logins of all accounts to a file?') : t('Export the login of {0} to a file?', sanitizeLabel(slotLabel(account, t))),
-      detail: t(
-        'The file holds the logins in plain text: anyone who gets it can use these Claude accounts. Keep it private, copy it to the other computer only over a channel you trust, and delete it once it is imported there.',
-      ),
+      detail: [
+        t(
+          'The file holds the logins in plain text: anyone who gets it can use these Claude accounts. Keep it private, copy it to the other computer only over a channel you trust, and delete it once it is imported there.',
+        ),
+        oneComputerAtATime(),
+      ],
       risky: true,
     },
     proceed,
@@ -162,9 +176,12 @@ export async function importAccounts(deps: TransferDependencies): Promise<void> 
   const choice = await confirm(
     {
       question: sanitizeLabel(t('Import the accounts in {0}?', path.basename(file.fsPath))),
-      detail: t(
-        'cswap adds the accounts in this file to this computer. Accounts that are already here stay as they are, unless you choose to replace them: that overwrites their stored login with the one in the file, which may be older. Import only files you exported yourself.',
-      ),
+      detail: [
+        t(
+          'cswap adds the accounts in this file to this computer. Accounts that are already here stay as they are, unless you choose to replace them: that overwrites their stored login with the one in the file, which may be older. Import only files you exported yourself.',
+        ),
+        oneComputerAtATime(),
+      ],
       risky: true,
     },
     keep,

@@ -26,6 +26,8 @@ import { runAccountAction, runDropMove } from './manageFlow';
 import { MOVE_ACCOUNT_TO_COMMAND } from './accountsDragAndDrop';
 import type { AccountAdder } from './addAccountFlow';
 import type { SignInRunner } from './signIn';
+import { openDesktopAs, startRemoteControlAs, type AccountAppsDependencies } from './accountApps';
+import type { CliVersion } from '../core/cli/version';
 import { exportAccounts, importAccounts, importUsage, saveUsageReadings } from './transferFlow';
 import { t } from './presentation';
 import { openQuickSettings } from './quickSettings';
@@ -48,9 +50,15 @@ export interface CommandDependencies {
   readonly projectAccounts: ProjectAccounts;
   readonly accountAdder: AccountAdder;
   readonly signIn: SignInRunner;
+  /** The installed cswap's version, when it can be read (for features of newer cswap releases). */
+  readonly cswapVersion: () => Promise<CliVersion | undefined>;
   readonly cswapInstaller: CswapInstaller;
   readonly usageHistory: UsageHistoryStore;
   readonly homeDir: string;
+}
+
+function accountApps(deps: CommandDependencies): AccountAppsDependencies {
+  return { cli: deps.cli, refreshService: deps.refreshService, cswapVersion: deps.cswapVersion, projectAccounts: deps.projectAccounts, homeDir: deps.homeDir };
 }
 
 function extensionVersion(context: vscode.ExtensionContext): string {
@@ -175,6 +183,13 @@ export function registerCommands(deps: CommandDependencies): vscode.Disposable[]
     ),
     vscode.commands.registerCommand('cswapManager.refresh', () => refreshCommand(deps)),
     vscode.commands.registerCommand('cswapManager.addAccount', () => deps.accountAdder.run()),
+    // cswap 1.5, from an account row: a Claude Desktop window, or Remote Control, as that account.
+    vscode.commands.registerCommand('cswapManager.openDesktopAs', (node?: Pick<NodeModel, 'slot'>) =>
+      node?.slot === undefined ? undefined : openDesktopAs(accountApps(deps), node.slot),
+    ),
+    vscode.commands.registerCommand('cswapManager.remoteControlAs', (node?: Pick<NodeModel, 'slot'>) =>
+      node?.slot === undefined ? undefined : startRemoteControlAs(accountApps(deps), node.slot),
+    ),
     // From an account row (or a notice naming the slot): `cswap login <slot>` in a terminal.
     vscode.commands.registerCommand('cswapManager.signInAgain', (node?: Pick<NodeModel, 'slot'>) =>
       node?.slot === undefined ? deps.accountAdder.run() : deps.signIn.start(node.slot),

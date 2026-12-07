@@ -126,6 +126,40 @@ export function signInArgs(slot?: number): readonly string[] | undefined {
   return isValidSlot(slot) ? ['login', String(slot)] : undefined;
 }
 
+/** `cswap desktop <slot>`: opens that account's Claude Desktop window, or brings it forward (cswap 1.5). */
+export function desktopArgs(slot: number): readonly string[] | undefined {
+  return isValidSlot(slot) ? ['desktop', String(slot)] : undefined;
+}
+
+/** `cswap rc <slot>`: Claude Code Remote Control as that account, in a terminal (cswap 1.5). */
+export function remoteControlArgs(slot: number): readonly string[] | undefined {
+  return isValidSlot(slot) ? ['rc', String(slot)] : undefined;
+}
+
+/** What `cswap desktop <slot>` did; errors exit 1 and are reported like any failed command. */
+export type DesktopOpenResult =
+  | {
+      readonly kind: 'opened';
+      /** The window's folder was new: the person signs in there, once. */
+      readonly firstUse: boolean;
+      /** The window was last signed in to another account than this slot's. */
+      readonly otherAccount: boolean;
+    }
+  | { readonly kind: 'already-open' };
+
+/** Reads the lines `cswap desktop <slot>` prints (cswap 1.5 `cli._desktop_command`). */
+export function parseDesktopOutput(stdout: string): ParseResult<DesktopOpenResult> {
+  const text = stdout.replace(/\u001b\[[0-9;]*m/g, '');
+  if (/Claude Desktop window of .+ is already open/.test(text)) {
+    return { ok: true, value: { kind: 'already-open' } };
+  }
+  const firstUse = /Opened a Claude Desktop window for /.test(text);
+  if (firstUse || /Opened the Claude Desktop window of /.test(text)) {
+    return { ok: true, value: { kind: 'opened', firstUse, otherAccount: /\bLast signed in as /.test(text) } };
+  }
+  return { ok: false, reason: 'unexpected-shape', message: 'cswap desktop did not report a result.' };
+}
+
 export type TokenKind = 'setup-token' | 'api-key';
 
 /** OAuth prefixes from cswap's `credentials._OAUTH_TOKEN_PREFIXES`; any other `sk-ant-` value is an API key. */
@@ -210,6 +244,9 @@ export const MUTATION_MIN_TIMEOUT_MS = 120_000;
 
 /** Safety timeout for an unattended real auto-switch tick. */
 export const AUTO_TICK_MIN_TIMEOUT_MS = 600_000;
+
+/** `cswap desktop` waits for its launch lock (30 s), the window (20 s) and its first files (10 s). */
+export const DESKTOP_MIN_TIMEOUT_MS = 90_000;
 
 export interface CliRunSettings {
   readonly timeoutMs: number;
@@ -348,6 +385,18 @@ export class CswapCli {
   /** `cswap config unset <key>`: back to cswap's default for an allow-listed rule. */
   resetAutoSwitchRule(key: AutoSwitchRuleKey): Promise<CliOutcome<void>> {
     return this.mutate('config', (AUTO_SWITCH_RULE_KEYS as readonly string[]).includes(key) ? ['config', 'unset', key] : undefined, IGNORE_OUTPUT);
+  }
+
+  /**
+   * `cswap desktop <slot>`. It starts the app (with a login session's environment, not this one),
+   * waits up to about a minute for the window to show, and ends; it touches no login.
+   */
+  openDesktop(slot: number): Promise<CliOutcome<DesktopOpenResult>> {
+    const args = desktopArgs(slot);
+    if (args === undefined) {
+      return Promise.resolve(this.fail({ command: 'desktop' }, cliError('invalid-request', { command: 'desktop' })));
+    }
+    return this.execute('desktop', args, parseDesktopOutput, { minTimeoutMs: DESKTOP_MIN_TIMEOUT_MS });
   }
 
   /** `cswap priority` (text only; no JSON exists in cswap 1.2.0). */

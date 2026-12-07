@@ -69,6 +69,8 @@
   "command.clearThreshold.title": "Xoá ngưỡng chuyển",
   "command.moveAccount.title": "Dời sang slot…",
   "command.signInAgain.title": "Đăng nhập lại…",
+  "command.openDesktopAs.title": "Mở Claude Desktop bằng tài khoản này",
+  "command.remoteControlAs.title": "Chạy Remote Control bằng tài khoản này…",
   "capabilities.untrustedWorkspaces.description": "Chạy được ở Restricted Mode; giá trị workspace của các cài đặt nhạy cảm (như xác nhận chuyển tài khoản) bị bỏ qua.",
   "command.autoSwitch.title": "Tự động chuyển tài khoản…",
   "command.toggleSwitchAtLimit.title": "Bật/tắt tự chuyển khi hết hạn mức",

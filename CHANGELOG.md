@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+- **Open Claude Desktop as This Account** (account right-click menu; cswap 1.5, macOS and Windows, experimental): a Claude Desktop window of its own for that account (`cswap desktop N`), beside your normal app. The first time, sign in there as that account; the window keeps its sign-in. Opening it again brings the window to the front, and a window last signed in to another account is pointed out.
+- **Start Remote Control as This Account…** (account right-click menu; cswap 1.5): Claude Code Remote Control as that account (`cswap rc N`) in a terminal in the project folder.
+- With an older cswap, both say they need cswap 1.5 and offer the update. Neither is offered for API keys or accounts added from a token.
+- **Export and import now say: use each account on one computer at a time.** An exported login is a copy of the same login, and its refresh token works only once, so when one computer renews it the copy on the other stops working. To use an account on both computers, sign in to it on each one.
+
 ## 0.15.2 — 2026-12-07
 - **Tested with cswap 1.5**: the 1.5 line is verified (source compared with 1.4; the JSON, the text lines the extension reads and the auto-switch events are unchanged; the extension-host tests pass against it), so automatic cswap updates install 1.5.x and Quick Settings no longer marks it *(not tested yet)*. cswap 1.5 also refreshes an idle account's login only after the usage endpoint refuses it, so fewer logins are lost on a slow network.
 

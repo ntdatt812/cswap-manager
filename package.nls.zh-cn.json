@@ -61,6 +61,8 @@
   "command.clearThreshold.title": "清除切换阈值",
   "command.moveAccount.title": "移动到槽位…",
   "command.signInAgain.title": "重新登录…",
+  "command.openDesktopAs.title": "用此账户打开 Claude Desktop",
+  "command.remoteControlAs.title": "用此账户启动 Remote Control…",
   "capabilities.untrustedWorkspaces.description": "可在受限模式下运行；敏感设置（例如切换确认）的工作区值将被忽略。",
   "config.language.description": "扩展自身界面（侧边栏、状态栏、对话框、仪表板）的语言。`auto` 跟随 VS Code 的显示语言。命令标题和这些设置始终跟随 VS Code 的显示语言。",
   "config.language.auto": "跟随 VS Code 的显示语言。",

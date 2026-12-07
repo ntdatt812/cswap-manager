@@ -55,7 +55,19 @@ export function assessCompatibility(version: CliVersion | undefined): Compatibil
  * leaving the login Claude Code uses alone; `cswap login <slot>` signs a stored account in again.
  */
 export function supportsSignIn(version: CliVersion | undefined): boolean {
-  return version !== undefined && (version.major > 1 || (version.major === 1 && version.minor >= 3));
+  return atLeast(version, 1, 3);
+}
+
+/**
+ * `cswap desktop <slot>` (a Claude Desktop window per account, experimental, macOS and Windows) and
+ * `cswap rc <slot>` (Claude Code Remote Control as an account) came in 1.5.
+ */
+export function supportsDesktopAndRemoteControl(version: CliVersion | undefined): boolean {
+  return atLeast(version, 1, 5);
+}
+
+function atLeast(version: CliVersion | undefined, major: number, minor: number): boolean {
+  return version !== undefined && (version.major > major || (version.major === major && version.minor >= minor));
 }
 
 /** `1.3` for 1.3.0: a release line, as `TESTED_CLI_LINES` lists them. */

@@ -109,6 +109,8 @@ Tắt, chuyển slot và xoá đều hỏi xác nhận trước. Mọi thay đ�
 cswap có thể gán một thư mục với một tài khoản (`cswap map`) và mở Claude Code bằng tài khoản đó trong terminal (`cswap run`), không đổi tài khoản dùng ở mọi nơi khác:
 - **Gán cho thư mục dự án…** (menu chuột phải của tài khoản, hoặc *Cài đặt nhanh › Tài khoản của dự án này*).
 - **Mở Claude Code cho dự án này** (menu `…` của khung Tài khoản) và **Mở Claude Code bằng tài khoản này…** (menu chuột phải).
+- **Chạy Remote Control bằng tài khoản này…** (menu chuột phải, cswap 1.5 trở lên) chạy Remote Control của Claude Code (`cswap rc N`) trong terminal ở thư mục dự án, để điều khiển phiên đó từ claude.ai hoặc điện thoại.
+- **Mở Claude Desktop bằng tài khoản này** (menu chuột phải, cswap 1.5 trở lên, macOS và Windows, thử nghiệm) chạy `cswap desktop N`: một cửa sổ Claude Desktop riêng cho tài khoản đó, bên cạnh app bình thường. Đăng nhập trong cửa sổ đó một lần, đúng tài khoản ấy; cửa sổ giữ đăng nhập riêng, cswap và tiện ích không đọc nó. Trên Windows cần cài app Claude Desktop theo người dùng (per-user). Mở lại sẽ đưa cửa sổ lên trước.
 
 Terminal chạy thẳng `cswap run` (không qua shell). Thư mục phải được tin cậy (Workspace Trust); Claude Code phải có trên `PATH`.
 
@@ -116,6 +118,7 @@ Terminal chạy thẳng `cswap run` (không qua shell). Thư mục phải đư�
 *Cài đặt nhanh › Máy khác* hoặc menu `…` của khung Tài khoản:
 - **Xuất tài khoản ra tệp…** / **Xuất tài khoản này ra tệp…** — `cswap export`. Tệp chứa đăng nhập ở dạng văn bản thường, nên tiện ích hỏi trước, cảnh báo khi tệp nằm trong dự án đang mở và không bao giờ tự mở tệp.
 - **Nhập tài khoản từ tệp…** — `cswap import`, có xác nhận trước.
+- **Mỗi tài khoản chỉ dùng ở một máy tại một thời điểm.** Đăng nhập xuất ra là bản sao của cùng một đăng nhập, và refresh token của nó chỉ dùng được một lần: khi một máy làm mới đăng nhập thì bản ở máy kia hết dùng được và phải đăng nhập lại. Muốn dùng một tài khoản trên cả hai máy, hãy đăng nhập riêng trên từng máy (*Thêm tài khoản › Đăng nhập tài khoản khác…*). Cả hai hộp xác nhận đều nhắc điều này.
 - **Lưu mức dùng để chuyển sang máy khác…** và **Nhập mức dùng từ máy khác…** — chia sẻ số liệu mức dùng (email và mức dùng, không có đăng nhập) để một máy làm việc đọc mức dùng cho các máy khác.
 
 ### Cập nhật cswap

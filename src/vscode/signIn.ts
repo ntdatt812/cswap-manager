@@ -7,6 +7,7 @@ import { slotLabel } from '../core/presentation/accountTree';
 import { sanitizeLabel } from '../core/presentation/statusBar';
 import { neutralizeLinks } from '../core/security/redact';
 import type { RefreshService } from '../core/service/refreshService';
+import { offerCswapUpdate } from './accountApps';
 import { t } from './presentation';
 import { createGuardedTerminal, GUARDED_ENV } from './terminals';
 
@@ -95,14 +96,7 @@ export class SignInRunner implements vscode.Disposable {
   private async open(slot: number | undefined): Promise<void> {
     const version = await this.deps.cswapVersion();
     if (!supportsSignIn(version)) {
-      const update = t('Update cswap');
-      const choice = await vscode.window.showInformationMessage(
-        t('Signing in from Cswap Manager needs cswap 1.3 or newer (installed: {0}).', version?.text ?? t('unknown')),
-        update,
-      );
-      if (choice === update) {
-        void vscode.commands.executeCommand('cswapManager.checkCswapUpdate');
-      }
+      await offerCswapUpdate(t('Signing in from Cswap Manager needs cswap 1.3 or newer (installed: {0}).', version?.text ?? t('unknown')));
       return;
     }
     const args = signInArgs(slot);

@@ -61,6 +61,8 @@
   "command.clearThreshold.title": "Clear Switch Threshold",
   "command.moveAccount.title": "Move to Slot…",
   "command.signInAgain.title": "Sign In Again…",
+  "command.openDesktopAs.title": "Open Claude Desktop as This Account",
+  "command.remoteControlAs.title": "Start Remote Control as This Account…",
   "capabilities.untrustedWorkspaces.description": "Works in Restricted Mode; workspace values of sensitive settings (such as switch confirmation) are ignored.",
   "config.language.description": "Language of the extension's own UI (sidebar, status bar, dialogs, dashboard). `auto` follows VS Code's display language. Command titles and these settings always follow VS Code's display language.",
   "config.language.auto": "Follow VS Code's display language.",

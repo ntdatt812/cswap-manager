@@ -118,6 +118,8 @@ cswap can tie a folder to an account (`cswap map`) and start Claude Code with th
 - **Assign to a Project Folder…** (account right-click menu, or *Quick Settings › Account for this project*) maps the open folder.
 - **Open Claude Code for This Project** (sidebar toolbar `…` menu) starts Claude Code in a terminal with the folder's account.
 - **Open Claude Code as This Account…** (account right-click menu) starts it with any account.
+- **Start Remote Control as This Account…** (account right-click menu, cswap 1.5 or newer) starts Claude Code Remote Control (`cswap rc N`) in a terminal in the project folder, so the session can be driven from claude.ai or your phone.
+- **Open Claude Desktop as This Account** (account right-click menu, cswap 1.5 or newer, macOS and Windows, experimental) runs `cswap desktop N`: a Claude Desktop window of its own for that account, beside your normal app. Sign in there once, as that account; the window keeps its sign-in, which neither cswap nor the extension reads. On Windows it needs the Claude Desktop app installed per user. Opening it again brings the window to the front.
 
 **Quick Settings › Chat history across accounts** is cswap's `run.shareHistory`: shared (cswap default) lets every account opened this way see the same conversations (`/resume`); separate keeps each account's own.
 
@@ -127,6 +129,7 @@ The terminal runs `cswap run` directly (no shell). The folder must be trusted (W
 *Quick Settings › Another computer*, or the sidebar `…` menu:
 - **Export Accounts to a File…** / **Export This Account to a File…** — `cswap export`. The file holds the logins in plain text, so the extension asks first, warns when the file would land inside the open project, and never opens the file itself (cswap writes it with owner-only access).
 - **Import Accounts from a File…** — `cswap import`, confirmed first. Accounts already here are kept unless you choose *Import and Replace Existing* (`--force`).
+- **Use each account on one computer at a time.** An exported login is a copy of the same login, and its refresh token works only once: when one computer renews the login, the copy on the other stops working and needs signing in again. To use an account on both computers, sign in to it on each one (*Add Account › Sign in to another account…*). Both confirmations say so.
 - **Save Usage Readings for Another Computer…** writes this computer's `cswap list --json` (emails and usage, no logins), and **Import Usage Readings from Another Computer…** feeds such a file to `cswap import-usage`, optionally pausing this computer's own fetching for those accounts for 10 minutes or 1 hour. Computers sharing accounts can so let one of them poll for usage.
 
 ### cswap updates

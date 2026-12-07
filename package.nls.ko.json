@@ -61,6 +61,8 @@
   "command.clearThreshold.title": "전환 임계값 지우기",
   "command.moveAccount.title": "슬롯으로 이동…",
   "command.signInAgain.title": "다시 로그인…",
+  "command.openDesktopAs.title": "이 계정으로 Claude Desktop 열기",
+  "command.remoteControlAs.title": "이 계정으로 Remote Control 시작…",
   "capabilities.untrustedWorkspaces.description": "제한 모드에서 작동합니다. 민감한 설정(예: 전환 확인)의 작업 영역 값은 무시됩니다.",
   "config.language.description": "확장 자체 UI(사이드바, 상태 표시줄, 대화 상자, 대시보드)의 언어입니다. `auto`는 VS Code의 표시 언어를 따릅니다. 명령 제목과 이 설정은 항상 VS Code의 표시 언어를 따릅니다.",
   "config.language.auto": "VS Code의 표시 언어를 따릅니다.",

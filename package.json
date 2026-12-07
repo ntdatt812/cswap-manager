@@ -373,6 +373,16 @@
         "category": "Cswap"
       },
       {
+        "command": "cswapManager.openDesktopAs",
+        "title": "%command.openDesktopAs.title%",
+        "category": "Cswap"
+      },
+      {
+        "command": "cswapManager.remoteControlAs",
+        "title": "%command.remoteControlAs.title%",
+        "category": "Cswap"
+      },
+      {
         "command": "cswapManager.autoSwitch",
         "title": "%command.autoSwitch.title%",
         "category": "Cswap",
@@ -597,6 +607,14 @@
         {
           "command": "cswapManager.signInAgain",
           "when": "false"
+        },
+        {
+          "command": "cswapManager.openDesktopAs",
+          "when": "false"
+        },
+        {
+          "command": "cswapManager.remoteControlAs",
+          "when": "false"
         }
       ],
       "view/item/context": [
@@ -669,6 +687,16 @@
           "command": "cswapManager.assignProjectAccount",
           "when": "view == cswapManager.accounts && viewItem =~ /^cswap\\.account:/",
           "group": "1_use@3"
+        },
+        {
+          "command": "cswapManager.openDesktopAs",
+          "when": "view == cswapManager.accounts && viewItem =~ /^cswap\\.account:.*:login(:|$)/ && (isMac || isWindows)",
+          "group": "1_use@4"
+        },
+        {
+          "command": "cswapManager.remoteControlAs",
+          "when": "view == cswapManager.accounts && viewItem =~ /^cswap\\.account:.*:login(:|$)/",
+          "group": "1_use@5"
         },
         {
           "command": "cswapManager.exportAccount",

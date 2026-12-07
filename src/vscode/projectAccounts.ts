@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as vscode from 'vscode';
-import type { CswapCli } from '../core/cli/cswapCli';
+import { remoteControlArgs, type CswapCli } from '../core/cli/cswapCli';
 import type { CachedExecutableResolver } from '../core/cli/executableResolver';
 import { mappingFor, ownMapping, type MappingEntry } from '../core/model/mappings';
 import type { Account } from '../core/model/types';
@@ -75,6 +75,19 @@ export class ProjectAccounts {
       return;
     }
     await this.startRun(['run', String(account.slot)], t('Claude · {0}', sanitizeLabel(slotLabel(account, t))));
+  }
+
+  /**
+   * Opens a terminal whose process is `cswap rc <slot>` (cswap 1.5): Claude Code Remote Control as
+   * that account, in the project folder, so the session can be driven from claude.ai or the phone.
+   */
+  async startRemoteControl(slot: number): Promise<void> {
+    const account = this.account(slot);
+    const args = remoteControlArgs(slot);
+    if (account === undefined || args === undefined) {
+      return;
+    }
+    await this.startRun(args, t('Remote Control · {0}', sanitizeLabel(slotLabel(account, t))));
   }
 
   /** Opens Claude Code with the account mapped to this project (a bare `cswap run` in the folder). */
