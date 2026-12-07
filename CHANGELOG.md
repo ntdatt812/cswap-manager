@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.16.0 — 2026-12-07
 - **Open Claude Desktop as This Account** (account right-click menu; cswap 1.5, macOS and Windows, experimental): a Claude Desktop window of its own for that account (`cswap desktop N`), beside your normal app. The first time, sign in there as that account; the window keeps its sign-in. Opening it again brings the window to the front, and a window last signed in to another account is pointed out.
 - **Start Remote Control as This Account…** (account right-click menu; cswap 1.5): Claude Code Remote Control as that account (`cswap rc N`) in a terminal in the project folder.
 - With an older cswap, both say they need cswap 1.5 and offer the update. Neither is offered for API keys or accounts added from a token.
