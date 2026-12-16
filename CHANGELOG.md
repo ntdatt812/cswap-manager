@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.17.0 — 2026-12-16
 - **What cswap 1.3–1.7 added can now be used from VS Code.** Before, the newer releases were only marked as tested.
   - **Open sessions after a switch** (*Quick Settings › Switching*; cswap 1.6, `claude.disableAccountDialog`):
     - By default, Claude Code checks which account a session belongs to. After a switch, each open session stops and asks whether to go on with the new account, and a session working in the background is ended.
