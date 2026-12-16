@@ -4,6 +4,7 @@ import { parseMappingList, type MappingEntry } from '../model/mappings';
 import { buildTickResult, parseAutoSwitchRules, type AutoSwitchRules, type AutoTickResult } from '../model/autoSwitch';
 import { AUTO_SWITCH_RULE_KEYS, autoSwitchRuleArgs, type AutoSwitchRuleKey, type AutoSwitchRuleUpdate } from './autoSwitchRules';
 import { parseErrorEnvelope, parseListOutput, parseStatusOutput, parseSwitchOutput, type ParseResult } from '../model/parsers';
+import { parseTokenReport, tokensArgs, type TokenReport } from '../model/tokens';
 import type { ListPayload, StatusPayload, SwitchResult } from '../model/types';
 import { redactLine, redactText } from '../security/redact';
 import {
@@ -116,14 +117,101 @@ export function addArgs(options: { readonly slot?: number }): readonly string[] 
 }
 
 /**
- * `cswap login` arguments: a new account, or a validated slot to sign in again. The sign-in itself
- * happens in the terminal (a link to open, a code to paste back), so this only names the target.
+ * How `cswap login` (1.3) signs in: a link the person opens where they like and a code pasted back
+ * (cswap's default), the default browser, which signs in the account it already holds (`--browser`),
+ * or single sign-on (`--sso`).
  */
-export function signInArgs(slot?: number): readonly string[] | undefined {
-  if (slot === undefined) {
-    return ['login'];
+export type SignInMethod = 'link' | 'browser' | 'sso';
+export const SIGN_IN_METHODS: readonly SignInMethod[] = ['link', 'browser', 'sso'];
+
+export function isSignInMethod(value: unknown): value is SignInMethod {
+  return typeof value === 'string' && (SIGN_IN_METHODS as readonly string[]).includes(value);
+}
+
+/**
+ * An address `--email` may pre-fill: a plain address that cannot be read as a flag. The placeholder
+ * addresses cswap gives token accounts (`…@token.local`) are not real ones.
+ */
+export function isPrefillEmail(email: string | undefined): email is string {
+  return email !== undefined && email.length <= 254 && /^[A-Za-z0-9._%+'][A-Za-z0-9._%+'-]*@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(email) && !/@token\.local$/i.test(email);
+}
+
+/**
+ * `cswap login` arguments: a new account, or a validated slot to sign in again, with the way to sign
+ * in. For a new account an address can be pre-filled on the sign-in page; cswap then stores the
+ * account only if it has that address. A stored account's own address is used by cswap itself,
+ * which refuses `--email` beside a slot. The sign-in itself happens in the terminal.
+ */
+export function signInArgs(slot?: number, options: { readonly method?: SignInMethod; readonly email?: string } = {}): readonly string[] | undefined {
+  if (slot !== undefined && !isValidSlot(slot)) {
+    return undefined;
   }
-  return isValidSlot(slot) ? ['login', String(slot)] : undefined;
+  const args = slot === undefined ? ['login'] : ['login', String(slot)];
+  if (options.method === 'browser') {
+    args.push('--browser');
+  } else if (options.method === 'sso') {
+    args.push('--sso');
+  }
+  if (slot === undefined && isPrefillEmail(options.email)) {
+    args.push('--email', options.email);
+  }
+  return args;
+}
+
+/** `cswap desktop <slot> --delete` (1.5): deletes that account's Claude Desktop folder. */
+export function desktopDeleteArgs(slot: number): readonly string[] | undefined {
+  return isValidSlot(slot) ? ['desktop', String(slot), '--delete'] : undefined;
+}
+
+/** One account's Claude Desktop folder, from the list `cswap desktop` prints. */
+export interface DesktopFolder {
+  readonly slot: number;
+  /** False while its window was never opened (no folder). */
+  readonly used: boolean;
+  /** Whether a window runs on it; `unknown` when cswap cannot tell. */
+  readonly state?: 'open' | 'closed' | 'unknown';
+  readonly sizeMb?: number;
+}
+
+/**
+ * Reads `cswap desktop` (cswap 1.5 `cli._print_desktop_windows`): `  2: <email>  closed   123 MB` or
+ * `  2: <email>  never opened`. The email is not kept.
+ */
+export function parseDesktopList(stdout: string): ParseResult<DesktopFolder[]> {
+  const text = stdout.replace(/\u001b\[[0-9;]*m/g, '');
+  if (!/Claude Desktop windows:/.test(text)) {
+    return /No accounts are managed yet/.test(text) ? { ok: true, value: [] } : { ok: false, reason: 'unexpected-shape', message: 'cswap desktop did not list the windows.' };
+  }
+  const folders: DesktopFolder[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^ {2}(\d+): \S.*?\s{2,}(never opened|open|closed|unknown)(?:\s+(\d+) MB)?\s*$/.exec(line);
+    if (match === null) {
+      continue;
+    }
+    const slot = Number(match[1]);
+    const state = match[2] as 'never opened' | 'open' | 'closed' | 'unknown';
+    folders.push(
+      state === 'never opened'
+        ? { slot, used: false }
+        : { slot, used: true, state, ...(match[3] === undefined ? {} : { sizeMb: Number(match[3]) }) },
+    );
+  }
+  return { ok: true, value: folders };
+}
+
+export type DesktopDeleteResult = 'deleted' | 'no-folder';
+
+/** What `cswap desktop <slot> --delete` printed once answered "y". */
+export function parseDesktopDeleteOutput(stdout: string): ParseResult<DesktopDeleteResult> {
+  const text = stdout.replace(/\u001b\[[0-9;]*m/g, '');
+  if (/has no Claude Desktop folder/.test(text)) {
+    return { ok: true, value: 'no-folder' };
+  }
+  // The answer is not echoed, so "Deleted <folder>" follows the "[y/N] " question on its line.
+  if (/\bDeleted \S/.test(text)) {
+    return { ok: true, value: 'deleted' };
+  }
+  return { ok: false, reason: 'unexpected-shape', message: 'cswap did not confirm the deletion.' };
 }
 
 /** `cswap desktop <slot>`: opens that account's Claude Desktop window, or brings it forward (cswap 1.5). */
@@ -162,6 +250,15 @@ export function parseDesktopOutput(stdout: string): ParseResult<DesktopOpenResul
 
 export type TokenKind = 'setup-token' | 'api-key';
 
+/**
+ * A claude.ai session key (`sk-ant-sid…`, the browser's login cookie). Claude Code cannot sign in with
+ * it, and cswap 1.6 refuses it (`credentials.looks_like_session_key`); older cswap would have stored
+ * it as an API key.
+ */
+export function isSessionKey(token: string): boolean {
+  return token.trim().startsWith('sk-ant-sid');
+}
+
 /** OAuth prefixes from cswap's `credentials._OAUTH_TOKEN_PREFIXES`; any other `sk-ant-` value is an API key. */
 const OAUTH_TOKEN_PREFIXES = ['sk-ant-oat', 'sk-ant-ort'];
 const TOKEN_PATTERN = /^sk-ant-[A-Za-z0-9_-]{20,}$/;
@@ -174,7 +271,7 @@ const TOKEN_EMAIL_PATTERN = /^[a-zA-Z0-9._%+][a-zA-Z0-9._%+-]*@[a-zA-Z0-9.-]+\.[
  */
 export function tokenKind(token: string): TokenKind | undefined {
   const text = token.trim();
-  if (!TOKEN_PATTERN.test(text)) {
+  if (!TOKEN_PATTERN.test(text) || isSessionKey(text)) {
     return undefined;
   }
   return OAUTH_TOKEN_PREFIXES.some((prefix) => text.startsWith(prefix)) ? 'setup-token' : 'api-key';
@@ -397,6 +494,33 @@ export class CswapCli {
       return Promise.resolve(this.fail({ command: 'desktop' }, cliError('invalid-request', { command: 'desktop' })));
     }
     return this.execute('desktop', args, parseDesktopOutput, { minTimeoutMs: DESKTOP_MIN_TIMEOUT_MS });
+  }
+
+  /** `cswap desktop`: each account's Claude Desktop folder (used or not, window open, size). Read-only. */
+  desktopFolders(): Promise<CliOutcome<DesktopFolder[]>> {
+    return this.execute('desktop', ['desktop'], parseDesktopList, {});
+  }
+
+  /**
+   * `cswap desktop <slot> --delete`: deletes that account's Claude Desktop folder (its window's
+   * sign-in and list of conversations). cswap asks "[y/N]" and has no flag to skip it; the user
+   * already confirmed in VS Code. cswap refuses while a window runs on the folder.
+   */
+  deleteDesktopFolder(slot: number): Promise<CliOutcome<DesktopDeleteResult>> {
+    return this.mutate('desktop', desktopDeleteArgs(slot), parseDesktopDeleteOutput, 'y\n');
+  }
+
+  /**
+   * `cswap tokens --json` (1.6): token counts from this computer's Claude Code logs. cswap reads every
+   * log of the period, which can take a while the first time, so it gets the desktop command's
+   * longer time limit. Read-only.
+   */
+  tokenCounts(hours: number, signal?: AbortSignal): Promise<CliOutcome<TokenReport>> {
+    const args = tokensArgs(hours);
+    if (args === undefined) {
+      return Promise.resolve(this.fail({ command: 'tokens' }, cliError('invalid-request', { command: 'tokens' })));
+    }
+    return this.execute('tokens', args, parseTokenReport, { minTimeoutMs: DESKTOP_MIN_TIMEOUT_MS, ...(signal ? { signal } : {}) });
   }
 
   /** `cswap priority` (text only; no JSON exists in cswap 1.2.0). */

@@ -1,20 +1,21 @@
 import * as vscode from 'vscode';
 import type { CswapCli } from '../core/cli/cswapCli';
-import { supportsDesktopAndRemoteControl, type CliVersion } from '../core/cli/version';
+import { supportsDesktopAndRemoteControl, type CswapVersionProvider } from '../core/cli/version';
 import type { Account } from '../core/model/types';
 import { slotLabel } from '../core/presentation/accountTree';
 import { sanitizeLabel } from '../core/presentation/statusBar';
 import { neutralizeLinks } from '../core/security/redact';
 import type { RefreshService } from '../core/service/refreshService';
+import { confirm } from './confirm';
 import { showCliFailure } from './messages';
 import { t } from './presentation';
 import type { ProjectAccounts } from './projectAccounts';
 
 export interface AccountAppsDependencies {
-  readonly cli: Pick<CswapCli, 'openDesktop'>;
+  readonly cli: Pick<CswapCli, 'openDesktop' | 'desktopFolders' | 'deleteDesktopFolder'>;
   readonly refreshService: Pick<RefreshService, 'getState'>;
   /** The installed cswap's version, when it can be read. */
-  readonly cswapVersion: () => Promise<CliVersion | undefined>;
+  readonly cswapVersion: CswapVersionProvider;
   readonly projectAccounts: Pick<ProjectAccounts, 'startRemoteControl'>;
   readonly homeDir: string;
 }
@@ -33,7 +34,7 @@ function account(deps: AccountAppsDependencies, slot: number): Account | undefin
 
 /** True (after offering the update) when the installed cswap is older than 1.5. */
 async function needsCswap15(deps: AccountAppsDependencies, message: (installed: string) => string): Promise<boolean> {
-  const version = await deps.cswapVersion();
+  const version = await deps.cswapVersion(supportsDesktopAndRemoteControl);
   if (supportsDesktopAndRemoteControl(version)) {
     return false;
   }
@@ -95,4 +96,62 @@ export async function startRemoteControlAs(deps: AccountAppsDependencies, slot: 
     return;
   }
   await deps.projectAccounts.startRemoteControl(slot);
+}
+
+/**
+ * **Delete Claude Desktop Data of This Account…** — `cswap desktop <slot> --delete` (cswap 1.5): the
+ * folder of that account's Claude Desktop window, with the window's sign-in and its list of
+ * conversations. The list `cswap desktop` prints says first whether there is a folder, whether its
+ * window is open (cswap refuses then) and its size, for the question.
+ */
+export async function deleteDesktopDataOf(deps: AccountAppsDependencies, slot: number): Promise<void> {
+  const target = account(deps, slot);
+  if (target === undefined || (await needsCswap15(deps, (installed) => t('Claude Desktop windows per account need cswap 1.5 or newer (installed: {0}).', installed)))) {
+    return;
+  }
+  const label = sanitizeLabel(slotLabel(target, t));
+  const listed = await deps.cli.desktopFolders();
+  if (!listed.ok) {
+    showCliFailure(listed.error, deps.homeDir);
+    return;
+  }
+  const folder = listed.value.find((candidate) => candidate.slot === slot);
+  if (folder === undefined || !folder.used) {
+    void vscode.window.showInformationMessage(neutralizeLinks(t('{0} has no Claude Desktop data: its window was never opened.', label)));
+    return;
+  }
+  if (folder.state === 'open') {
+    void vscode.window.showWarningMessage(neutralizeLinks(t('The Claude Desktop window of {0} is open. Quit it, then delete its data.', label)));
+    return;
+  }
+  // cswap deletes only when it is sure no window uses the folder; when it cannot tell, it refuses.
+  if (folder.state === 'unknown') {
+    void vscode.window.showWarningMessage(neutralizeLinks(t('cswap cannot tell whether the Claude Desktop window of {0} is open, so it deletes nothing.', label)));
+    return;
+  }
+  const remove = t('Delete');
+  const choice = await confirm(
+    {
+      question: neutralizeLinks(
+        folder.sizeMb === undefined ? t('Delete the Claude Desktop data of {0}?', label) : t('Delete the Claude Desktop data of {0} ({1} MB)?', label, folder.sizeMb),
+      ),
+      detail: t("The window's sign-in and its list of conversations go with it. Opening the window again starts afresh, with a new sign-in. The account stays in cswap."),
+      risky: true,
+    },
+    remove,
+  );
+  if (choice !== remove) {
+    return;
+  }
+  const outcome = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: t('Cswap: deleting Claude Desktop data…') }, () =>
+    deps.cli.deleteDesktopFolder(slot),
+  );
+  if (!outcome.ok) {
+    showCliFailure(outcome.error, deps.homeDir);
+    return;
+  }
+  vscode.window.setStatusBarMessage(
+    outcome.value === 'deleted' ? t('Cswap: deleted the Claude Desktop data of {0}.', label) : t('{0} has no Claude Desktop data: its window was never opened.', label),
+    8000,
+  );
 }

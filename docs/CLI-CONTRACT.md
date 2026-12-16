@@ -141,6 +141,65 @@ Checked before upgrading the user's install, as for 1.3 and 1.4: the 1.5.0 wheel
 - Result: the 1.5 line is marked **tested**.
 - **Used from 1.5:** `cswap desktop <slot>` prints *Opened a Claude Desktop window for Account-N (email).* (first use, followed by sign-in advice), *Opened the Claude Desktop window of Account-N (email).*, or *The Claude Desktop window of Account-N (email) is already open.*, plus *Last signed in as …, not <email>.* when the window's last sign-in was another account; errors (`DesktopError`: unsupported platform, no per-user app on Windows, a window that did not show within 20 s, an unused folder) exit 1. It is not used with `--delete` (which prompts). `cswap rc <slot>` is `cswap run <slot> -- remote-control`, interactive, run in a terminal.
 
+## cswap 1.6.0 and 1.7.0 re-verification (2026-12-16)
+Checked before upgrading the user's install, as for the earlier lines: both wheels from PyPI (SHA-256 `60bac9d7…8b50` and `7c15c5ee…0fcb`, as PyPI lists them) were unpacked and diffed step by step against the installed 1.5.0 source, then installed into separate uv tool folders for live read-only probes; the user's own cswap stayed on 1.5.0. 1.7.0 was the latest release on PyPI and GitHub on 2026-12-16.
+- **1.5.0 → 1.6.0:** `json_output.py` gains one additive field, `usableAt` (when an account at its limit can serve requests again), present only for such an account; `SCHEMA_VERSION` still 1, no schema bump or migration. `autoswitch.py`, `session.py`, `transfer.py`, `usage_store.py` unchanged. New `tokens.py` (`cswap tokens [--hours] [--limit] [--json]`), `list --usable-first`, and the setting `claude.disableAccountDialog` (cswap writes `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` into Claude Code's own `settings.json` so open sessions carry on after a switch; used since the adoption below). `signin.py`: `cswap login` now stops when its stdin is not a terminal (the extension's sign-in task gives it a real console) and replaces a dead saved login. `add-token` refuses a claude.ai session key (`sk-ant-sid…`); the extension now refuses it in the input box too.
+- **1.6.0 → 1.7.0 (security):** only `credentials.py`, `macos_keychain.py`, `oauth.py`, `logging_config.py`, `subscription.py`, `update_check.py`, `app_bundle.py`, `launch_agent.py`: a long saved login no longer goes on the `security` command line on macOS (kept in cswap's own owner-only credentials file instead), token requests do not follow redirects, the log file is owner-only, Python children run with `-P`. Nothing the extension reads changed.
+- **Text the extension parses:** the lines read from `add`, `add-token`, `login`, `remove`, `export`, `import`, `import-usage`, `map`, `priority` and `desktop` are printed exactly as in 1.5.0.
+- **Live probes (read-only, 1.5.0 vs 1.6.0 and vs 1.7.0 on the same accounts):** `list --json` (59 key paths), `status --json` (28), `config --json list` (10) and the `auto --once --json --dry-run` events (18) have identical shapes; `priority` and `map` parse the same. The extension-host suite passes with 1.7.0 and with 1.6.0 first on PATH.
+- Result: the 1.6 and 1.7 lines are marked **tested**.
+
+## What cswap 1.3–1.7 added, as the extension uses it (2026-12-16)
+Read from the 1.7.0 source (`cli.py`, `switcher.py`, `settings.py`, `tokens.py`, `json_output.py`). The user's own cswap was 1.5.0, so the 1.6 parts are offered with an update until it is upgraded.
+
+**Sign-in options (1.3).**
+- The extension builds `cswap login [N] [--browser|--sso] [--email E]`.
+- `--email` is passed only without a slot: for a stored account cswap uses its stored address and refuses `--email`.
+- The address must look like a plain email that cannot be read as a flag, and must not be an `@token.local` placeholder. cswap then stores the account only if it signs in with that address.
+
+**Claude Desktop folders (1.5).**
+- `cswap desktop` with no account prints `Claude Desktop windows:` and one line per account: `  N: <email>  never opened`, or `  N: <email>  open|closed|unknown   123 MB`.
+  - The state is padded to 8 characters and the size is right-aligned (`size / 1e6`, no decimals).
+  - A muted note line (5 spaces) may follow; warning and hint lines follow the list.
+  - With no accounts it prints `No accounts are managed yet.`
+  - The extension keeps only the slot, state and size, never the email.
+- `cswap desktop N --delete` asks `Delete the Claude Desktop folder of Account-N (email) (123 MB)? … [y/N] ` on stdin, with no flag to skip.
+  - The extension confirms in VS Code first, then answers `y` on stdin.
+  - Since the answer is not echoed, `Deleted <folder>` follows the question on the same line.
+  - `Account-N (…) has no Claude Desktop folder` means there was nothing to delete; `Cancelled` means it was not answered `y`.
+  - Before asking, `desktop.ensure_closed` raises a `DesktopError` (exit 1, nothing deleted) when a window runs on the folder, or when cswap cannot tell.
+
+**Token counts (1.6).**
+- The extension runs `cswap tokens --json --hours H --limit 50`. H is 24, 72 or 168; cswap clamps it to 0.1–192.
+- The output (`cli._tokens_json`, "add, never rename") is `{schemaVersion: 1, hours, accountsEstimated: true, totals, prompts}`:
+  - `totals` holds `{slot | "?": {sent, received, calls, prompts, cacheRead, uncertainCalls, uncertainSent}}`.
+  - `prompts` lists `{ts (UTC, "Z"), account, accounts: {slot: {calls, sent, received}}, project, calls, sent, received, cacheRead, peakContext, models: {model id: requests}}`, oldest first.
+- `sent` counts input, cache-read and cache-write tokens. "uncertain" requests are those sent within a minute after a switch.
+- How the extension reads it:
+  - JSON objects with number-like keys lose their order, so a prompt's accounts are rebuilt with `account` first.
+  - Only digit or `?` slot keys are kept.
+  - Project names are cut to a folder name without control characters, and model ids are matched against a plain pattern.
+- cswap reads Claude Code's transcripts; nothing in the JSON is prompt or reply text. It is a read and gets the desktop command's 90 s minimum time limit.
+
+**When an account can be used again (1.6).**
+- `list --json` adds `usableAt` (`oauth.Availability.resets_at`, the reset of the last full window) only for an account at its limit.
+- The extension sorts by it itself (*usable now first*, the order of `list --usable-first`) instead of running `--usable-first`.
+- With an older cswap, an account counts as blocked until the latest reset of its overall windows at 100% or more. Per-model windows do not count, and a reset already past does not block.
+
+**Settings.**
+- `config --json list` entries are read for:
+  - `claude.disableAccountDialog` (bool, 1.6)
+  - `usage.requestLog` (bool, 1.3)
+  - `updates.check` (bool)
+  - `ui.theme` (`dark` | `light` | `auto`)
+  - `ui.orgTag` (`auto` | `on` | `off`)
+  - `autoswitch.includeApiKeyAccounts` (bool)
+- They are written with `config set KEY VALUE`, using `true`/`false` for booleans.
+- The keys a cswap lists are kept as `known`. A key missing there belongs to a newer cswap, and its row says which version it needs.
+- `config set claude.disableAccountDialog true|false` also adds or removes `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in the `env` block of Claude Code's `settings.json`. It prints the change on stderr, and puts cswap's own value back if that write fails.
+  - It applies to Claude Code sessions started afterwards.
+  - Without it, a session asks after a switch whether to go on with the new account. With it, the session carries on, and the new account gets the conversation so far.
+
 ## Safety
 Do not invoke purge. Never pass an add-token token as a process argument (the extension uses `add-token -` and stdin). Avoid exposing token diagnostics. For risky commands, require explicit confirmation and preview.
 
@@ -172,4 +231,4 @@ Sources: `cli.py` (argument checks and dispatch), `switcher.py`, `mappings.py`, 
 Verified from the installed source (`switcher.add_account_from_token`, `credentials.looks_like_api_key`, `settings.SETTING_SPECS`, `switcher._build_accounts_info`); no token was used in a probe.
 - **`add-token - [--slot N] [--email E]`** — with `-`, cswap reads the token from one line of **stdin** (`sys.stdin.readline()`), so the extension never puts it in an argument. A bare `sk-ant-…` value is an API key unless it starts with `sk-ant-oat` / `sk-ant-ort` (setup-token). No Anthropic call is made. Without `--email` the account is named `setup-token-N@token.local` (or `api-key-N@…`); the email must match `^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$` (the extension also refuses a leading `-`). An occupied `--slot` prompts `Overwrite slot N? [y/N]` (the extension offers free slots only). Output: `Added Account N: <email> [personal] (from token|API key)` or `Updated token|API key for Account N (…)`. The active account does not change.
 - **Re-login**: `list --json` reads the **active** account's login (and `loginExpiresAt`) from Claude Code's live store, every other account's from its stored backup. cswap resyncs the backup to a newer live login of the same account during usage fetching, as a best effort. The extension runs `cswap add --slot N` once (same account in slot N: the record is rebuilt in place with its settings kept and the dead-token state cleared; any other login would prompt to overwrite and cancel on end-of-input) when an account whose login was due, expired or `relogin_required` becomes the active one with a login that is no longer due.
-- **Settings** (`cswap config set/unset`): `autoswitch.hysteresisPct` float 0–50 (default 10), `autoswitch.unhealthyTicks` int 1–100 (default 3), `run.shareHistory` bool (default true; on Windows `projects/` is shared through a junction), `usage.headerProbe` bool (setup-token usage from a 1-token Haiku request), `usage.fableProbe` bool (with the header probe, also a 1-token Fable request). Booleans are written as `true`/`false`. `autoswitch.includeApiKeyAccounts` stays CLI-only on purpose.
+- **Settings** (`cswap config set/unset`): `autoswitch.hysteresisPct` float 0–50 (default 10), `autoswitch.unhealthyTicks` int 1–100 (default 3), `run.shareHistory` bool (default true; on Windows `projects/` is shared through a junction), `usage.headerProbe` bool (setup-token usage from a 1-token Haiku request), `usage.fableProbe` bool (with the header probe, also a 1-token Fable request). Booleans are written as `true`/`false`. `autoswitch.includeApiKeyAccounts` was CLI-only at first; since 2026-12-16 it is offered under auto-switch *Rules…*, confirmed before it is turned on.

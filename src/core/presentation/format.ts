@@ -10,8 +10,8 @@ export interface UsageThresholds {
 
 export const DEFAULT_THRESHOLDS: UsageThresholds = { warning: 80, critical: 95 };
 
-export type SortOrder = 'slot' | 'mostUsed' | 'leastUsed' | 'soonestReset';
-export const SORT_ORDERS: readonly SortOrder[] = ['slot', 'mostUsed', 'leastUsed', 'soonestReset'];
+export type SortOrder = 'slot' | 'mostUsed' | 'leastUsed' | 'soonestReset' | 'usableFirst';
+export const SORT_ORDERS: readonly SortOrder[] = ['slot', 'mostUsed', 'leastUsed', 'soonestReset', 'usableFirst'];
 
 export function isSortOrder(value: unknown): value is SortOrder {
   return typeof value === 'string' && (SORT_ORDERS as readonly string[]).includes(value);
@@ -242,6 +242,47 @@ export function soonestReset(account: Account): number | undefined {
   return values.length === 0 ? undefined : Math.min(...values);
 }
 
+/**
+ * Whether an account can serve requests, as `cswap list --usable-first` (1.6) judges it: `blocked`
+ * while a limit is full, until `until` (undefined when no end is known), `unknown` without a usage
+ * reading. cswap 1.6 reports the moment itself (`usableAt`); for older cswap it is the latest reset of
+ * the full overall windows (per-model limits count only when cswap says so).
+ */
+export type Availability = { readonly state: 'usable' } | { readonly state: 'blocked'; readonly until?: number } | { readonly state: 'unknown' };
+
+export function availability(account: Account, now: number): Availability {
+  const usableAt = epochOf(account.usableAt);
+  if (usableAt !== undefined && usableAt > now) {
+    return { state: 'blocked', until: usableAt };
+  }
+  const windows = account.usage?.windows ?? [];
+  if (windows.length === 0) {
+    return { state: 'unknown' };
+  }
+  const full = windows.filter((window) => window.pct !== undefined && window.pct >= 100);
+  if (full.length === 0 || usableAt !== undefined) {
+    return { state: 'usable' };
+  }
+  // A full window whose reset has passed describes the window that ended: it blocks nothing.
+  const resets = full.map((window) => epochOf(window.resetsAt));
+  if (resets.some((epoch) => epoch === undefined)) {
+    return { state: 'blocked' };
+  }
+  const until = Math.max(...(resets as number[]));
+  return until > now ? { state: 'blocked', until } : { state: 'usable' };
+}
+
+const AVAILABILITY_RANK = { usable: 0, blocked: 1, unknown: 2 } as const;
+
+/** cswap's `--usable-first` order: usable now, then at a limit by when it frees up (no known end last), then unknown. */
+function compareAvailability(a: Availability, b: Availability): number {
+  const rank = AVAILABILITY_RANK[a.state] - AVAILABILITY_RANK[b.state];
+  if (rank !== 0 || a.state !== 'blocked' || b.state !== 'blocked') {
+    return rank;
+  }
+  return compareOptional(a.until, b.until, 1);
+}
+
 /** Age of the account's usage data now: the CLI-reported age plus time since the snapshot. */
 export function usageAgeMs(account: Account, capturedAt: number, now: number): number | undefined {
   if (account.usageAgeSeconds !== undefined) {
@@ -265,7 +306,7 @@ function compareOptional(a: number | undefined, b: number | undefined, direction
 }
 
 /** Returns a new array; unknown values always sort last and ties keep slot order. */
-export function sortAccounts(accounts: readonly Account[], order: SortOrder): Account[] {
+export function sortAccounts(accounts: readonly Account[], order: SortOrder, now: number = Date.now()): Account[] {
   const sorted = [...accounts].sort((a, b) => a.slot - b.slot);
   switch (order) {
     case 'slot':
@@ -276,6 +317,8 @@ export function sortAccounts(accounts: readonly Account[], order: SortOrder): Ac
       return sorted.sort((a, b) => compareOptional(maxUsagePct(a), maxUsagePct(b), 1) || a.slot - b.slot);
     case 'soonestReset':
       return sorted.sort((a, b) => compareOptional(soonestReset(a), soonestReset(b), 1) || a.slot - b.slot);
+    case 'usableFirst':
+      return sorted.sort((a, b) => compareAvailability(availability(a, now), availability(b, now)) || a.slot - b.slot);
   }
 }
 

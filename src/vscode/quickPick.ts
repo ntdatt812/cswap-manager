@@ -1,17 +1,33 @@
 import * as vscode from 'vscode';
 
-const shown = new vscode.EventEmitter<string>();
+export type ShownPicker = vscode.QuickPick<vscode.QuickPickItem> | vscode.InputBox;
+
+const shown = new vscode.EventEmitter<ShownPicker>();
 
 /**
- * Fires with the title of each picker the extension shows (Quick Settings and its screens), right
- * after it is shown. Extension-host tests wait on it rather than on a fixed time.
+ * Fires with each picker the extension shows (Quick Settings and its screens), right after it is
+ * shown. Extension-host tests wait on it rather than on a fixed time, and pick rows on the picker
+ * itself rather than by moving the selection with keys.
  */
 export const onDidShowPicker = shown.event;
 
+let stayOpenOnFocusLoss = false;
+
+/**
+ * For the extension test host only: pickers stay open when the window loses focus, as a person
+ * working in another window would otherwise close the picker a test is driving.
+ */
+export function keepPickersOpenOnFocusLoss(): void {
+  stayOpenOnFocusLoss = true;
+}
+
 /** Shows a picker and announces it (`onDidShowPicker`). */
-export function showPicker(picker: vscode.QuickPick<vscode.QuickPickItem> | vscode.InputBox): void {
+export function showPicker(picker: ShownPicker): void {
+  if (stayOpenOnFocusLoss) {
+    picker.ignoreFocusOut = true;
+  }
   picker.show();
-  shown.fire(picker.title ?? '');
+  shown.fire(picker);
 }
 
 /** Returned when the user pressed the title-bar ← Back button. */

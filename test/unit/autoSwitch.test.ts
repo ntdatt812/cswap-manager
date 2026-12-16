@@ -75,6 +75,7 @@ describe('auto-switch event parsing', () => {
           { key: 'run.shareHistory', value: false, isSet: true },
           { key: 'usage.headerProbe', value: 'yes', isSet: false },
           { key: 'ui.theme', value: 'dark', isSet: true },
+          { key: 'future.setting', value: true, isSet: true },
         ],
       }),
     );
@@ -84,7 +85,18 @@ describe('auto-switch event parsing', () => {
       unhealthyTicks: 3,
       strategy: 'best',
       shareHistory: false,
-      customized: ['autoswitch.threshold', 'run.shareHistory'],
+      theme: 'dark',
+      customized: ['autoswitch.threshold', 'run.shareHistory', 'ui.theme'],
+      known: [
+        'autoswitch.threshold',
+        'autoswitch.weeklyThreshold',
+        'autoswitch.intervalSeconds',
+        'autoswitch.unhealthyTicks',
+        'autoswitch.strategy',
+        'run.shareHistory',
+        'usage.headerProbe',
+        'ui.theme',
+      ],
     });
     assert.equal(JSON.stringify(rules).includes('Users'), false);
     assert.equal(parseAutoSwitchRules('{"settings":{}}'), undefined);
@@ -174,7 +186,7 @@ describe('CswapCli auto commands', () => {
     const rules = await cli.readAutoSwitchRules();
     assert.ok(rules.ok);
     assert.deepEqual(runner.calls[0]?.args, ['config', '--json', 'list']);
-    const refused = await cli.resetAutoSwitchRule('ui.theme' as never);
+    const refused = await cli.resetAutoSwitchRule('ui.colour' as never);
     assert.equal(refused.ok ? 'ok' : refused.error.kind, 'invalid-request');
     assert.equal(runner.calls.length, 1);
   });
@@ -357,7 +369,7 @@ describe('security review regressions', () => {
         ],
       }),
     );
-    assert.deepEqual(parsed, { customized: [] });
+    assert.deepEqual(parsed, { customized: [], known: ['autoswitch.intervalSeconds', 'autoswitch.threshold', 'autoswitch.strategy'] });
     const { cli, service } = setup();
     for (const [value, expected] of [
       [Number.NaN, 60_000],

@@ -11,6 +11,8 @@ import type {
   Meter,
   Sparkline,
   TimelineItem,
+  TokenTotalsRow,
+  TokenView,
   WebviewToHost,
 } from '../shared/dashboardProtocol';
 import { COUNTDOWN_TICK_MS, countdownText } from '../shared/countdown';
@@ -91,10 +93,18 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-function button(text: string, onClick: () => void, options: { className?: string; disabled?: boolean; focusKey?: string; title?: string } = {}): HTMLButtonElement {
+function button(
+  text: string,
+  onClick: () => void,
+  options: { className?: string; disabled?: boolean; inert?: boolean; focusKey?: string; title?: string } = {},
+): HTMLButtonElement {
   const node = el('button', { className: options.className ?? 'button', text, attrs: { type: 'button' } });
   if (options.disabled) {
     node.disabled = true;
+  }
+  // Does nothing for now but keeps keyboard focus, which a disabled button would drop.
+  if (options.inert) {
+    node.setAttribute('aria-disabled', 'true');
   }
   if (options.focusKey) {
     node.dataset['focusKey'] = options.focusKey;
@@ -102,7 +112,11 @@ function button(text: string, onClick: () => void, options: { className?: string
   if (options.title) {
     node.title = options.title;
   }
-  node.addEventListener('click', onClick);
+  node.addEventListener('click', () => {
+    if (node.getAttribute('aria-disabled') !== 'true') {
+      onClick();
+    }
+  });
   return node;
 }
 
@@ -171,6 +185,9 @@ const matchCount = el('span', { className: 'match-count', attrs: { 'aria-live': 
 const table = el('table', { className: 'accounts', attrs: { 'aria-labelledby': 'accounts-heading' } });
 const timelineHeading = el('h2', { attrs: { id: 'timeline-heading' } });
 const timeline = el('div', { className: 'timeline' });
+const tokensPanel = el('section', { className: 'panel tokens-panel', attrs: { 'aria-labelledby': 'tokens-heading', hidden: '' } });
+const tokensHeading = el('h2', { attrs: { id: 'tokens-heading', tabindex: '-1', 'data-focus-fallback': 'tokens' } });
+const tokensStatus = el('p', { className: 'token-status', attrs: { role: 'status' } });
 const detailHeading = el('h2', { className: 'visually-hidden', attrs: { id: 'detail-heading' } });
 const detail = el('div', { className: 'detail-body' });
 
@@ -193,6 +210,7 @@ app.replaceChildren(
         el('div', { className: 'table-scroll' }, [table]),
       ]),
       el('section', { className: 'panel timeline-panel', attrs: { 'aria-labelledby': 'timeline-heading' } }, [timelineHeading, timeline]),
+      tokensPanel,
     ]),
     el('section', { className: 'panel detail-panel', attrs: { 'aria-labelledby': 'detail-heading' } }, [detailHeading, detail]),
   ]),
@@ -203,7 +221,11 @@ function preservingFocus(update: () => void): void {
   const focusKey = document.activeElement instanceof HTMLElement ? document.activeElement.dataset['focusKey'] : undefined;
   update();
   if (focusKey !== undefined) {
-    app.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus();
+    // A control that is gone hands focus to its panel's heading (`tokens:show` → `data-focus-fallback="tokens"`).
+    const group = focusKey.split(':')[0] ?? '';
+    (
+      app.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(focusKey)}"]`) ?? app.querySelector<HTMLElement>(`[data-focus-fallback="${CSS.escape(group)}"]`)
+    )?.focus();
   }
 }
 
@@ -214,6 +236,13 @@ function post(messageToHost: WebviewToHost): void {
 // ---- Header, suggestions, overview ----
 
 let countdownTimer: number | undefined;
+
+/** Changes the text only when it differs, so a live region is not announced again on every render. */
+function setText(node: HTMLElement, text: string): void {
+  if (node.textContent !== text) {
+    node.textContent = text;
+  }
+}
 
 function setFreshnessText(text: string): void {
   if (freshness.textContent !== text) {
@@ -527,6 +556,124 @@ function renderTimeline(current: DashboardModel): void {
   timeline.replaceChildren(el('ul', { className: 'timeline-list' }, [axis, ...items]));
 }
 
+// ---- Token counts (cswap tokens) ----
+
+/** A table whose first column is text and the others numbers, right-aligned in straight columns. */
+function numberTable(
+  className: string,
+  label: string,
+  columns: readonly string[],
+  rows: ReadonlyArray<{ readonly cells: readonly string[]; readonly className?: string; readonly lead?: Node }>,
+  textColumns = 1,
+): HTMLTableElement {
+  const head = el('thead', {}, [
+    el(
+      'tr',
+      {},
+      columns.map((label, index) => el('th', { className: index < textColumns ? 'text' : 'num', text: label, attrs: { scope: 'col' } })),
+    ),
+  ]);
+  const body = el(
+    'tbody',
+    {},
+    rows.map((row) =>
+      el(
+        'tr',
+        row.className === undefined ? {} : { className: row.className },
+        row.cells.map((cell, index) =>
+          // A text cell may be cut short with an ellipsis; its title gives the whole text.
+          el('td', index < textColumns ? { className: 'text', attrs: { title: cell } } : { className: 'num' }, index === 0 && row.lead !== undefined ? [row.lead, cell] : [cell]),
+        ),
+      ),
+    ),
+  );
+  return el('table', { className: `tokens ${className}`, attrs: { 'aria-label': label } }, [head, body]);
+}
+
+/** The slot badge before a name: `?` for requests no account could be told for, an empty one before the total so the names line up. */
+function slotLead(row: TokenTotalsRow, activeText: string): HTMLElement {
+  if (row.total === true) {
+    return el('span', { className: 'slot-badge small spacer', attrs: { 'aria-hidden': 'true' } });
+  }
+  const badge = el('span', { className: `slot-badge small${row.active ? ' filled' : ''}`, text: row.slot === undefined ? '?' : String(row.slot), attrs: row.active ? { title: activeText } : {} });
+  // The filled badge marks the active account; screen readers get it in words.
+  return row.active ? el('span', {}, [badge, el('span', { className: 'visually-hidden', text: `${activeText}, ` })]) : badge;
+}
+
+function renderTokens(tokens: TokenView | undefined, activeText: string): void {
+  if (tokens === undefined) {
+    tokensPanel.hidden = true;
+    return;
+  }
+  tokensPanel.hidden = false;
+  const s = tokens.strings;
+  const loading = tokens.state === 'loading';
+  const periods = el(
+    'div',
+    { className: 'segmented', attrs: { role: 'group', 'aria-label': s.periodLabel } },
+    tokens.periods.map((period) => {
+      const chosen = period.hours === tokens.hours && tokens.state !== 'idle';
+      const node = button(period.label, () => post({ type: 'loadTokens', hours: period.hours }), {
+        className: `button small ${chosen ? 'secondary' : 'ghost'}`,
+        inert: loading,
+        focusKey: `tokens:period:${period.hours}`,
+      });
+      node.setAttribute('aria-pressed', String(chosen));
+      return node;
+    }),
+  );
+  setText(tokensHeading, s.heading);
+  const head = el('div', { className: 'panel-head' }, [
+    el('div', { className: 'heading-row' }, [tokensHeading, tokens.readText !== undefined && el('span', { className: 'muted', text: tokens.readText })]),
+    el('div', { className: 'token-controls' }, [
+      periods,
+      tokens.state !== 'idle' &&
+        tokens.state !== 'unsupported' &&
+        button(s.reload, () => post({ type: 'loadTokens', hours: tokens.hours }), { className: 'button small secondary', inert: loading, focusKey: 'tokens:reload' }),
+    ]),
+  ]);
+  // The status line stays the same element between renders; only its words change.
+  const statusText = loading ? s.loading : (tokens.message ?? '');
+  setText(tokensStatus, statusText);
+  tokensStatus.className = `token-status${tokens.message !== undefined && !loading ? ` message tone-${tokens.state === 'unsupported' ? 'warning' : 'error'}` : ' muted'}`;
+  const content: Child[] = [tokensStatus];
+  if (tokens.state === 'idle') {
+    content.push(el('p', { className: 'muted', text: s.intro }), button(s.show, () => post({ type: 'loadTokens', hours: tokens.hours }), { className: 'button small', focusKey: 'tokens:show' }));
+  }
+  if (tokens.state === 'unsupported') {
+    content.push(button(s.updateCswap, () => post({ type: 'updateCswap' }), { className: 'button small', focusKey: 'tokens:update' }));
+  }
+  if ((tokens.state === 'ready' || loading) && tokens.readText !== undefined) {
+    if (tokens.totals.length === 0) {
+      content.push(el('p', { className: 'muted', text: s.empty }));
+    } else {
+      const totals = numberTable(
+        'token-totals',
+        s.heading,
+        [s.columnAccount, s.columnSent, s.columnReceived, s.columnPrompts, s.columnCalls, s.columnCacheHit],
+        tokens.totals.map((row) => ({
+          cells: [row.name, row.sent, row.received, row.prompts, row.calls, row.cacheHit],
+          ...(row.total ? { className: 'total' } : row.active ? { className: 'active' } : {}),
+          lead: slotLead(row, activeText),
+        })),
+      );
+      content.push(el('div', { className: 'table-scroll', attrs: { 'aria-busy': String(loading) } }, [totals]));
+      if (tokens.prompts.length > 0) {
+        const prompts = numberTable(
+          'token-prompts',
+          s.promptsHeading,
+          [s.columnTime, s.columnAccount, s.columnProject, s.columnModel, s.columnCalls, s.columnSent, s.columnReceived, s.columnPeak],
+          tokens.prompts.map((row) => ({ cells: [row.when, row.accounts, row.project, row.models, row.calls, row.sent, row.received, row.peak] })),
+          4,
+        );
+        content.push(foldable('tokens:prompts', `${s.promptsHeading} (${tokens.prompts.length})`, [el('div', { className: 'table-scroll', attrs: { 'aria-busy': String(loading) } }, [prompts])]));
+      }
+      content.push(...tokens.notes.map((note) => el('p', { className: 'muted token-note', text: note })));
+    }
+  }
+  tokensPanel.replaceChildren(head, ...content.filter((child): child is Node | string => child !== undefined && child !== false));
+}
+
 // ---- Detail panel ----
 
 function renderFacts(facts: readonly Fact[]): HTMLElement | undefined {
@@ -678,6 +825,7 @@ function render(): void {
     renderOverview(current);
     renderTable();
     renderTimeline(current);
+    renderTokens(current.tokens, current.strings.activeBadge);
     renderDetail();
   });
   app.setAttribute('aria-busy', String(current.busy));

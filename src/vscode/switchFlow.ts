@@ -1,8 +1,10 @@
 import * as vscode from 'vscode';
 import type { SwitchTarget } from '../core/cli/cswapCli';
-import type { Account } from '../core/model/types';
-import { accountName } from '../core/presentation/accountTree';
-import { buildQuickSwitchItems, colouredPickerIcon, type QuickSwitchAction, type QuickSwitchItemModel } from '../core/presentation/quickSwitch';
+import type { Account, AccountsSnapshot } from '../core/model/types';
+import { canSignInAgain, needsSignIn } from '../core/presentation/accountActions';
+import { accountName, slotLabel } from '../core/presentation/accountTree';
+import { sessionsAfterSwitchText } from '../core/presentation/quickSettings';
+import { buildQuickSwitchItems, colouredPickerIcon, strategyTarget, type QuickSwitchAction, type QuickSwitchItemModel } from '../core/presentation/quickSwitch';
 import { sanitizeLabel } from '../core/presentation/statusBar';
 import { neutralizeLinks, redactText } from '../core/security/redact';
 import { assessFreshness, type RefreshService } from '../core/service/refreshService';
@@ -20,6 +22,8 @@ export interface SwitchFlowDependencies {
   readonly homeDir: string;
   /** Where the coloured picker icons are shipped; plain icons without it. */
   readonly context?: Pick<vscode.ExtensionContext, 'extensionUri'>;
+  /** cswap's `claude.disableAccountDialog`, when known: open sessions carry on after a switch. */
+  readonly sessionsCarryOn?: () => boolean | undefined;
 }
 
 /**
@@ -63,7 +67,7 @@ async function confirmSwitch(deps: SwitchFlowDependencies, target: SwitchTarget)
   const choice = await confirm(
     {
       question: neutralizeLinks(t('Switch Claude Code to {0}?', targetLabel(deps, target))),
-      detail: `${t('cswap replaces the active Claude Code login.')} ${t('Running Claude Code sessions keep running and pick up the new account by themselves; no restart needed.')}`,
+      detail: `${t('cswap replaces the active Claude Code login.')} ${sessionsAfterSwitchText(deps.sessionsCarryOn?.(), t)}`,
     },
     proceed,
     always,
@@ -123,13 +127,17 @@ function report(deps: SwitchFlowDependencies, outcome: SwitchOutcome): void {
   }
 }
 
-export async function runSwitch(deps: SwitchFlowDependencies, target: SwitchTarget): Promise<SwitchOutcome | undefined> {
+export async function runSwitch(deps: SwitchFlowDependencies, requested: SwitchTarget): Promise<SwitchOutcome | undefined> {
   if (deps.switchService.isSwitching()) {
     report(deps, { kind: 'busy' });
     return { kind: 'busy' };
   }
   // The state the user sees while confirming; the switch is refused if that slot changes meanwhile.
   const confirmedWith = deps.refreshService.getState().snapshot;
+  const target = signedInTarget(requested, confirmedWith, deps);
+  if (target === undefined) {
+    return undefined;
+  }
   if (target.kind === 'slot' && confirmedWith?.active.slot === target.slot) {
     void vscode.window.showInformationMessage(t('Slot {0} is already the active account.', target.slot));
     return undefined;
@@ -143,6 +151,58 @@ export async function runSwitch(deps: SwitchFlowDependencies, target: SwitchTarg
   );
   report(deps, outcome);
   return outcome;
+}
+
+/**
+ * The target to hand cswap, or undefined (after saying why) when switching would hand Claude Code a
+ * login that cannot work: cswap switches anyway, and the running sessions take the new login at once
+ * and stop. cswap's strategies do not skip such accounts either, so while there are any the
+ * extension picks the strategy's slot itself (`strategyTarget`).
+ */
+function signedInTarget(requested: SwitchTarget, snapshot: AccountsSnapshot | undefined, deps: SwitchFlowDependencies): SwitchTarget | undefined {
+  if (snapshot === undefined) {
+    return requested;
+  }
+  const now = Date.now();
+  if (requested.kind === 'slot') {
+    const account = snapshot.accounts.find((candidate) => candidate.slot === requested.slot);
+    if (account !== undefined && snapshot.active.slot !== account.slot && needsSignIn(account, now)) {
+      void offerSignIn(account);
+      return undefined;
+    }
+    return requested;
+  }
+  if (!snapshot.accounts.some((account) => account.slot !== snapshot.active.slot && needsSignIn(account, now))) {
+    return requested;
+  }
+  const pick = strategyTarget(snapshot, requested.strategy, presentationOptions(deps.configuration));
+  switch (pick.kind) {
+    case 'switch':
+      return { kind: 'slot', slot: pick.slot };
+    case 'stay':
+      void vscode.window.showInformationMessage(describeNoSwitchReason('already-best'));
+      return undefined;
+    case 'none':
+      void vscode.window.showInformationMessage(t('No other account can take over now: the others are at their limit, disabled or need signing in again.'));
+      return undefined;
+  }
+}
+
+/** Says why the account is not switched to, with the way to make it usable again. */
+async function offerSignIn(account: Account): Promise<void> {
+  const again = t('Sign In Again');
+  const choice = await vscode.window.showWarningMessage(
+    neutralizeLinks(
+      t(
+        '{0} needs signing in again: its login has expired or is no longer valid. Claude Code was not switched to it, so the sessions that are running keep working.',
+        sanitizeLabel(slotLabel(account, t)),
+      ),
+    ),
+    ...(canSignInAgain(account) ? [again] : []),
+  );
+  if (choice === again) {
+    void vscode.commands.executeCommand('cswapManager.signInAgain', { slot: account.slot });
+  }
 }
 
 async function ensureData(deps: SwitchFlowDependencies): Promise<boolean> {
@@ -205,6 +265,15 @@ export async function runQuickSwitch(deps: SwitchFlowDependencies): Promise<Swit
   }
   const action = picked?.action;
   if (action === undefined) {
+    return undefined;
+  }
+  if (action.kind === 'signIn') {
+    const account = snapshot.accounts.find((candidate) => candidate.slot === action.slot);
+    if (account !== undefined && canSignInAgain(account)) {
+      void vscode.commands.executeCommand('cswapManager.signInAgain', { slot: action.slot });
+    } else if (account !== undefined) {
+      void offerSignIn(account);
+    }
     return undefined;
   }
   return runSwitch(deps, action.kind === 'strategy' ? { kind: 'strategy', strategy: action.strategy } : { kind: 'slot', slot: action.slot });

@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+- **What cswap 1.3–1.7 added can now be used from VS Code.** Before, the newer releases were only marked as tested.
+  - **Open sessions after a switch** (*Quick Settings › Switching*; cswap 1.6, `claude.disableAccountDialog`):
+    - By default, Claude Code checks which account a session belongs to. After a switch, each open session stops and asks whether to go on with the new account, and a session working in the background is ended.
+    - **Carry on without asking** (confirmed first) has cswap set `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in Claude Code's `settings.json`. Sessions started after that keep working on the new account, and that account gets their conversation so far.
+    - The switch and auto-switch confirmations now say which of the two applies. Before, they said every session picks up the new account by itself.
+  - **Token counts** on the dashboard (cswap 1.6, `cswap tokens`):
+    - Shows the tokens Claude Code on this computer sent and received, per account, for the last 24 hours, 3 days or 7 days, and how much came from the prompt cache.
+    - Lists the recent prompts: time, account (`#1 → #2` when a switch came while one was being answered), project folder, model, requests and largest request.
+    - Read only when you click **Show token counts**. cswap reads Claude Code's own logs and returns numbers only, never prompt or reply text. Which account paid is cswap's estimate.
+  - **Usable again** (cswap 1.6 `usableAt`): an account at its limit shows when it can be used again.
+    - Shown in its sidebar details and tooltip, on the switch picker's second line and in the dashboard details. The picker's *At limit* group is ordered by it.
+    - New account order **Usable now first, then soonest usable** (`usableFirst`), like `cswap list --usable-first`.
+    - With an older cswap, the time comes from the reset of the full windows.
+  - **How to sign in** (cswap 1.3 `cswap login`):
+    - *Sign in to another account* and *Sign In Again* now ask how: a link plus a code to paste (cswap default), the default browser (`--browser`, which signs in the account it already holds), or single sign-on (`--sso`). The last choice is remembered.
+    - For a new account you can pre-fill the email (`--email`). cswap then stores the account only if it has that address.
+  - **Delete Claude Desktop Data…** (account right-click menu; cswap 1.5, macOS and Windows) runs `cswap desktop N --delete`:
+    - Deletes the account's Claude Desktop folder: its window's sign-in and its list of conversations. The confirmation shows the folder's size.
+    - Refused while that window is open, or when cswap cannot tell whether it is (cswap would refuse too). For an account whose window was never opened, it says there is nothing to delete.
+  - **More cswap settings in Quick Settings:**
+    - **Usage request log** (*Advanced… › Usage and alerts*; cswap 1.3 `usage.requestLog`).
+    - **cswap in the terminal** (*Advanced… › cswap*): colours dark, light or following the terminal (`ui.theme`), and when to show the `[org]` tag (`ui.orgTag`).
+    - **Update hint in cswap's output** (*cswap version* screen; `updates.check`).
+    - **API-key accounts** in auto-switch *Rules…* (`autoswitch.includeApiKeyAccounts`). Letting automatic switches use them is confirmed first, since API keys are billed per token.
+    - A setting the installed cswap does not have yet reads *needs cswap 1.x* and offers the update.
+- **No more switching to a login that cannot work.** cswap switches to an account whose login has expired or needs a new sign-in, and every running Claude Code session then fails and stops. Now:
+  - The switch picker lists such accounts under **Needs signing in again**. Picking one signs it in again; it does not switch.
+  - Every other way to switch to one is refused with a note that the running sessions keep working, and a **Sign In Again** button. That covers the account's right-click menu, the dashboard and *Switch now* on an auto-switch notice.
+  - *Most headroom* and *Next available* (including `Ctrl+Alt+Shift+S`) skip such accounts too. cswap's own strategies do not, so while any account needs signing in again, the extension picks the slot itself: the usable account with the most quota left, or the next usable one. Like cswap, *Most headroom* stays on the active account when no other has more quota left.
+- **Tested with cswap 1.6 and 1.7**: both lines are verified (source compared with 1.5; the text lines the extension reads and the auto-switch events are unchanged, and the JSON only gains `usableAt` for an account at its limit; the extension-host tests pass against both), so automatic cswap updates install them and Quick Settings no longer marks them *(not tested yet)*. cswap 1.7 is a security release: on macOS a long saved login no longer goes on a command line, token requests no longer follow redirects, and cswap's log file is private.
+- Vietnamese: the dashboard's login expiry reads *Hạn đăng nhập: … (còn 29d 15h)*; it read *Đăng nhập hết hạn … (sau …)*, which looked like an expired login.
+- *Paste a setup-token or API key…* now spots a claude.ai session key (`sk-ant-sid…`, the browser's login cookie) and says it cannot be used, instead of treating it as an API key. cswap 1.6 refuses it too.
+
 ## 0.16.0 — 2026-12-07
 - **Open Claude Desktop as This Account** (account right-click menu; cswap 1.5, macOS and Windows, experimental): a Claude Desktop window of its own for that account (`cswap desktop N`), beside your normal app. The first time, sign in there as that account; the window keeps its sign-in. Opening it again brings the window to the front, and a window last signed in to another account is pointed out.
 - **Start Remote Control as This Account…** (account right-click menu; cswap 1.5): Claude Code Remote Control as that account (`cswap rc N`) in a terminal in the project folder.

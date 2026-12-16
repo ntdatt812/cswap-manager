@@ -5,6 +5,7 @@ import type { Account, AccountsSnapshot, UsageMetrics, UsageWindow } from '../mo
 import type { AccountsState, FreshnessAssessment } from '../service/refreshService';
 import {
   alignedDuration,
+  availability,
   compactDuration,
   epochOf,
   formatPercent,
@@ -305,6 +306,20 @@ export function shownOrganization(account: Account): string | undefined {
   return name.toLowerCase() === `${account.email.toLowerCase()}'s organization` ? undefined : name;
 }
 
+/**
+ * When an account at its limit can serve requests again (cswap 1.6's `usableAt`, else the latest
+ * reset of its full windows); undefined when it can be used now or no end is known.
+ */
+export function usableAgainAt(account: Account, now: number): number | undefined {
+  const state = availability(account, now);
+  return state.state === 'blocked' ? state.until : undefined;
+}
+
+/** `in 2h 10m (14:00 Mon)`. */
+export function usableAgainText(at: number, options: PresentationOptions): string {
+  return options.t('in {0} ({1})', compactDuration(at - options.now), options.formatDateTime(at));
+}
+
 function loginDueText(due: LoginDue, options: PresentationOptions): string {
   const when = options.formatDateTime(due.expiresAt);
   return due.expired ? options.t('now (expired {0})', when) : options.t('in {0} ({1})', compactDuration(due.expiresAt - options.now), when);
@@ -333,6 +348,10 @@ function accountChildren(account: Account, snapshot: AccountsSnapshot, options: 
   if (plan !== undefined) {
     const expired = account.plan?.expired === true;
     children.push(detailNode(`${base}:plan`, t('Plan'), plan, expired ? { id: 'warning', color: 'charts.yellow' } : { id: 'credit-card' }, slot));
+  }
+  const usableAt = usableAgainAt(account, now);
+  if (usableAt !== undefined) {
+    children.push(detailNode(`${base}:usable`, t('Usable again'), usableAgainText(usableAt, options), { id: 'clock' }, slot));
   }
   const due = loginDue(account, now);
   if (due !== undefined) {
@@ -450,6 +469,10 @@ function accountTooltip(account: Account, isActive: boolean, snapshot: AccountsS
   }
   for (const scope of account.usage?.scoped ?? []) {
     rows.push(metricsRow(scope.name, scope, options));
+  }
+  const usableAt = usableAgainAt(account, options.now);
+  if (usableAt !== undefined) {
+    rows.push({ label: t('Usable again'), value: usableAgainText(usableAt, options) });
   }
   const due = loginDue(account, options.now);
   if (due !== undefined) {

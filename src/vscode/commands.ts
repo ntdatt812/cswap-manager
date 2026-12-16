@@ -26,8 +26,8 @@ import { runAccountAction, runDropMove } from './manageFlow';
 import { MOVE_ACCOUNT_TO_COMMAND } from './accountsDragAndDrop';
 import type { AccountAdder } from './addAccountFlow';
 import type { SignInRunner } from './signIn';
-import { openDesktopAs, startRemoteControlAs, type AccountAppsDependencies } from './accountApps';
-import type { CliVersion } from '../core/cli/version';
+import { deleteDesktopDataOf, openDesktopAs, startRemoteControlAs, type AccountAppsDependencies } from './accountApps';
+import type { CswapVersionProvider } from '../core/cli/version';
 import { exportAccounts, importAccounts, importUsage, saveUsageReadings } from './transferFlow';
 import { t } from './presentation';
 import { openQuickSettings } from './quickSettings';
@@ -51,10 +51,15 @@ export interface CommandDependencies {
   readonly accountAdder: AccountAdder;
   readonly signIn: SignInRunner;
   /** The installed cswap's version, when it can be read (for features of newer cswap releases). */
-  readonly cswapVersion: () => Promise<CliVersion | undefined>;
+  readonly cswapVersion: CswapVersionProvider;
   readonly cswapInstaller: CswapInstaller;
   readonly usageHistory: UsageHistoryStore;
   readonly homeDir: string;
+}
+
+/** The switch flow with what open sessions do after a switch, as cswap's settings say. */
+function switchFlowDeps(deps: CommandDependencies): CommandDependencies & { readonly sessionsCarryOn: () => boolean | undefined } {
+  return { ...deps, sessionsCarryOn: () => deps.autoSwitch.service.getState().rules?.disableAccountDialog };
 }
 
 function accountApps(deps: CommandDependencies): AccountAppsDependencies {
@@ -190,6 +195,9 @@ export function registerCommands(deps: CommandDependencies): vscode.Disposable[]
     vscode.commands.registerCommand('cswapManager.remoteControlAs', (node?: Pick<NodeModel, 'slot'>) =>
       node?.slot === undefined ? undefined : startRemoteControlAs(accountApps(deps), node.slot),
     ),
+    vscode.commands.registerCommand('cswapManager.deleteDesktopData', (node?: Pick<NodeModel, 'slot'>) =>
+      node?.slot === undefined ? undefined : deleteDesktopDataOf(accountApps(deps), node.slot),
+    ),
     // From an account row (or a notice naming the slot): `cswap login <slot>` in a terminal.
     vscode.commands.registerCommand('cswapManager.signInAgain', (node?: Pick<NodeModel, 'slot'>) =>
       node?.slot === undefined ? deps.accountAdder.run() : deps.signIn.start(node.slot),
@@ -221,14 +229,14 @@ export function registerCommands(deps: CommandDependencies): vscode.Disposable[]
     vscode.commands.registerCommand('cswapManager.sortAccounts', () => sortCommand(deps)),
     vscode.commands.registerCommand('cswapManager.openDashboard', () => deps.dashboard.show()),
     vscode.commands.registerCommand('cswapManager.showAccountDetails', (node?: NodeModel) => deps.dashboard.show(node?.slot)),
-    vscode.commands.registerCommand('cswapManager.quickSwitch', () => runQuickSwitch(deps)),
-    vscode.commands.registerCommand('cswapManager.switchBest', () => runSwitch(deps, { kind: 'strategy', strategy: 'best' })),
+    vscode.commands.registerCommand('cswapManager.quickSwitch', () => runQuickSwitch(switchFlowDeps(deps))),
+    vscode.commands.registerCommand('cswapManager.switchBest', () => runSwitch(switchFlowDeps(deps), { kind: 'strategy', strategy: 'best' })),
     vscode.commands.registerCommand('cswapManager.switchNextAvailable', () =>
-      runSwitch(deps, { kind: 'strategy', strategy: 'next-available' }),
+      runSwitch(switchFlowDeps(deps), { kind: 'strategy', strategy: 'next-available' }),
     ),
     // Invoked from an account row in the tree; without a row it falls back to the picker.
     vscode.commands.registerCommand('cswapManager.switchToAccount', (node?: NodeModel) =>
-      node?.slot === undefined ? runQuickSwitch(deps) : runSwitch(deps, { kind: 'slot', slot: node.slot }),
+      node?.slot === undefined ? runQuickSwitch(switchFlowDeps(deps)) : runSwitch(switchFlowDeps(deps), { kind: 'slot', slot: node.slot }),
     ),
   ];
 }

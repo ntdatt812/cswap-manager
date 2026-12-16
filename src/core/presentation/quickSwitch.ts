@@ -7,10 +7,13 @@ import {
   hasUnavailableUsage,
   relativeAge,
   rowColumns,
+  usableAgainAt,
+  usableAgainText,
   usageColumnsText,
   type PresentationOptions,
   type RowColumns,
 } from './accountTree';
+import { canSignInAgain, needsSignIn } from './accountActions';
 import { epochOf, formatPercent, maxUsagePct, padDigits, usageAgeMs, usageBar } from './format';
 import { sanitizeLabel } from './statusBar';
 import { usageStatusText } from './usageStatus';
@@ -18,7 +21,9 @@ import { withoutPassedResets } from './passedResets';
 
 export type QuickSwitchAction =
   | { readonly kind: 'strategy'; readonly strategy: SwitchStrategy }
-  | { readonly kind: 'account'; readonly slot: number; readonly active: boolean };
+  | { readonly kind: 'account'; readonly slot: number; readonly active: boolean }
+  /** An account whose login cannot work: picking it signs it in again instead of switching. */
+  | { readonly kind: 'signIn'; readonly slot: number };
 
 export type PickerTone = 'warning' | 'critical';
 
@@ -73,6 +78,10 @@ function detailLine(account: Account, active: boolean, snapshot: AccountsSnapsho
   if (account.disabled === true) {
     parts.push(t('Disabled'));
   }
+  const usableAt = active ? undefined : usableAgainAt(account, options.now);
+  if (usableAt !== undefined) {
+    parts.push(t('usable again {0}', usableAgainText(usableAt, options)));
+  }
   if (hasCustomName(account) && account.email !== undefined) {
     parts.push(account.email);
   }
@@ -108,23 +117,63 @@ function accountIcon(account: Account, active: boolean, options: PresentationOpt
   }
 }
 
-export type QuickSwitchGroup = 'current' | 'available' | 'atLimit' | 'other';
+export type QuickSwitchGroup = 'current' | 'available' | 'atLimit' | 'signIn' | 'other';
 
 /**
  * Where an account belongs in the picker:
  * - `current`: the active account (context, listed once);
  * - `available`: usage known and below the critical threshold, in rotation;
  * - `atLimit`: at or above the critical threshold — only useful once it resets;
+ * - `signIn`: its login has expired or needs a new sign-in — switching to it would stop the running
+ *   sessions, so it is offered for signing in again;
  * - `other`: disabled, usage unavailable or unknown.
  */
 export function quickSwitchGroup(account: Account, active: boolean, options: PresentationOptions): QuickSwitchGroup {
   if (active) {
     return 'current';
   }
+  if (needsSignIn(account, options.now)) {
+    return 'signIn';
+  }
   if (account.disabled === true || hasUnavailableUsage(account) || (account.usage?.windows.length ?? 0) === 0) {
     return 'other';
   }
   return accountLevel(account, options.thresholds) === 'critical' ? 'atLimit' : 'available';
+}
+
+/**
+ * The slot a strategy should land on when some accounts need signing in again. cswap's own
+ * strategies skip only disabled slots and slots without a stored login, so they could pick an
+ * account whose login has expired and stop the running sessions; then the extension picks among the
+ * accounts that can serve now (not active, not disabled, signed in, usage known and below the
+ * critical threshold): `best` the one with the most quota left, `next-available` the next slot after
+ * the active one, round the slots. Like cswap's `best`, the extension stays on an active account
+ * that has as much quota left (a tie stays) or whose usage is unknown.
+ */
+export type StrategyPick = { readonly kind: 'switch'; readonly slot: number } | { readonly kind: 'stay' } | { readonly kind: 'none' };
+
+export function strategyTarget(read: AccountsSnapshot, strategy: SwitchStrategy, options: PresentationOptions): StrategyPick {
+  const snapshot = withoutPassedResets(read, options.now);
+  const active = snapshot.active.slot;
+  const candidates = snapshot.accounts
+    .filter((account) => account.slot !== active && quickSwitchGroup(account, false, options) === 'available')
+    .sort((a, b) => a.slot - b.slot);
+  if (strategy === 'best') {
+    const best = [...candidates].sort((a, b) => missingLast(maxUsagePct(a)) - missingLast(maxUsagePct(b)) || a.slot - b.slot)[0];
+    if (best === undefined) {
+      return { kind: 'none' };
+    }
+    const current = snapshot.accounts.find((account) => account.slot === active);
+    if (current !== undefined && current.disabled !== true && !needsSignIn(current, options.now)) {
+      const currentPct = maxUsagePct(current);
+      if (currentPct === undefined || missingLast(maxUsagePct(best)) >= currentPct) {
+        return { kind: 'stay' };
+      }
+    }
+    return { kind: 'switch', slot: best.slot };
+  }
+  const next = candidates.find((account) => active === undefined || account.slot > active) ?? candidates[0];
+  return next === undefined ? { kind: 'none' } : { kind: 'switch', slot: next.slot };
 }
 
 function soonestFutureReset(account: Account, now: number): number | undefined {
@@ -146,12 +195,15 @@ const missingLast = (value: number | undefined): number => value ?? Number.POSIT
 export function buildQuickSwitchItems(read: AccountsSnapshot, options: PresentationOptions): QuickSwitchItemModel[] {
   const { t, now } = options;
   const snapshot = withoutPassedResets(read, now);
-  const groups: Record<QuickSwitchGroup, Account[]> = { current: [], available: [], atLimit: [], other: [] };
+  const groups: Record<QuickSwitchGroup, Account[]> = { current: [], available: [], atLimit: [], signIn: [], other: [] };
   for (const account of snapshot.accounts) {
     groups[quickSwitchGroup(account, snapshot.active.slot === account.slot, options)].push(account);
   }
   groups.available.sort((a, b) => missingLast(maxUsagePct(a)) - missingLast(maxUsagePct(b)) || a.slot - b.slot);
-  groups.atLimit.sort((a, b) => missingLast(soonestFutureReset(a, now)) - missingLast(soonestFutureReset(b, now)) || a.slot - b.slot);
+  // Soonest usable first: cswap 1.6 says when (all full limits reset), else the next reset.
+  const freesUp = (account: Account) => missingLast(usableAgainAt(account, now) ?? soonestFutureReset(account, now));
+  groups.atLimit.sort((a, b) => freesUp(a) - freesUp(b) || a.slot - b.slot);
+  groups.signIn.sort((a, b) => a.slot - b.slot);
   groups.other.sort((a, b) => a.slot - b.slot);
 
   // Same columns as the sidebar: slot, usage and reset first (padded), the name last.
@@ -168,8 +220,21 @@ export function buildQuickSwitchItems(read: AccountsSnapshot, options: Presentat
       action: { kind: 'account', slot: account.slot, active },
     };
   };
-  const section = (title: string, accounts: Account[]): QuickSwitchItemModel[] =>
-    accounts.length === 0 ? [] : [{ label: title, separator: true }, ...accounts.map(accountItem)];
+  // Not a switch target: what is wrong, and that picking it signs it in again.
+  const signInItem = (account: Account): QuickSwitchItemModel => ({
+    label: [
+      padDigits(String(account.slot), columns.slotDigits),
+      account.usageStatus === 'relogin_required' || account.usageStatus === 'no_credentials' ? sanitizeLabel(usageStatusText(account.usageStatus, t)) : t('login expired'),
+      sanitizeLabel(accountName(account, t)),
+    ].join(' · '),
+    detail: canSignInAgain(account)
+      ? t('Pick to sign in to it again. Claude Code is not switched to it, so the sessions that are running keep working.')
+      : t('Claude Code is not switched to it while its login does not work. An account added from a token or API key has no sign-in: add a new token instead.'),
+    iconId: 'sign-in',
+    action: { kind: 'signIn', slot: account.slot },
+  });
+  const section = (title: string, accounts: Account[], item = accountItem): QuickSwitchItemModel[] =>
+    accounts.length === 0 ? [] : [{ label: title, separator: true }, ...accounts.map(item)];
 
   return [
     { label: t('Pick automatically'), separator: true },
@@ -188,6 +253,7 @@ export function buildQuickSwitchItems(read: AccountsSnapshot, options: Presentat
     ...section(t('Current account'), groups.current),
     ...section(t('Available'), groups.available),
     ...section(t('At limit'), groups.atLimit),
+    ...section(t('Needs signing in again'), groups.signIn, signInItem),
     ...section(t('Disabled or unknown'), groups.other),
   ];
 }

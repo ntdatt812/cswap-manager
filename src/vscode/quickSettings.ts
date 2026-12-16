@@ -14,6 +14,7 @@ import {
   barStylePrecision,
   barStyleSample,
   buildQuickSettingsRows,
+  cswapSettingValue,
   cswapVersionText,
   languageLabel,
   languageTitle,
@@ -119,6 +120,9 @@ function currentValues(deps: QuickSettingsDependencies): QuickSettingsValues {
     autoSwitchRules: deps.autoSwitch.rulesText(),
     shareHistory: shareHistoryOn(rules),
     tokenUsage: tokenUsageLevel(rules),
+    accountDialog: cswapSettingValue(rules, 'claude.disableAccountDialog', rules?.disableAccountDialog === true),
+    requestLog: cswapSettingValue(rules, 'usage.requestLog', rules?.requestLog === true),
+    ...(rules === undefined ? {} : { terminalLook: { ...(rules.theme === undefined ? {} : { theme: rules.theme }), ...(rules.orgTag === undefined ? {} : { orgTag: rules.orgTag }) } }),
     limits: limitProfileOf(deps.refreshService?.getState().snapshot),
     statusBarParts: configuration.statusBarParts(),
     statusBarButtons: configuration.statusBarButtons(),
@@ -654,7 +658,7 @@ async function openNotificationsPage(deps: QuickSettingsDependencies): Promise<O
 
 // ---- cswap updates screen -----------------------------------------------------------------------
 
-type CswapUpdateAction = 'check' | 'daily' | 'automatic';
+type CswapUpdateAction = 'check' | 'daily' | 'automatic' | 'hint';
 type CswapUpdateItem = vscode.QuickPickItem & { readonly action: CswapUpdateAction };
 
 /** Check now (closes the menu), and the daily check and automatic updates switching on/off in place. */
@@ -665,6 +669,7 @@ async function openCswapUpdatesPage(deps: QuickSettingsDependencies): Promise<Ou
     const update = deps.updateCheck?.getState();
     const version = cswapVersionText(update?.current, update?.latest, t);
     const onOff = (on: boolean) => (on ? t('On') : t('Off'));
+    const rules = deps.autoSwitch.service.getState().rules ?? (await deps.autoSwitch.service.reloadRules());
     const items: CswapUpdateItem[] = [
       { label: `$(sync) ${t('Check for a cswap update now')}`, ...(version === undefined ? {} : { description: version }), action: 'check' },
       {
@@ -678,6 +683,12 @@ async function openCswapUpdatesPage(deps: QuickSettingsDependencies): Promise<Ou
         description: onOff(configuration.autoUpdateCswap()),
         detail: t('When a check finds a newer cswap, update it in the background with the uv or pipx that installed it. A version Cswap Manager was not tested with is offered instead.'),
         action: 'automatic',
+      },
+      {
+        label: `$(terminal) ${t("Update hint in cswap's output")}`,
+        description: rules === undefined ? t('rules not loaded') : onOff(rules.updatesCheck !== false),
+        detail: t("cswap's own daily check: in a terminal, cswap prints a line when a newer release exists. A cswap setting."),
+        action: 'hint',
       },
     ];
     const picked = await pickOne(items, {
@@ -702,6 +713,9 @@ async function openCswapUpdatesPage(deps: QuickSettingsDependencies): Promise<Ou
         break;
       case 'automatic':
         await configuration.setAutoUpdateCswap(!configuration.autoUpdateCswap());
+        break;
+      case 'hint':
+        await deps.autoSwitch.toggleCswapUpdateHint();
         break;
     }
   }
@@ -821,8 +835,14 @@ async function editRow(deps: QuickSettingsDependencies, key: ScreenKey): Promise
       return fromMenu(await deps.autoSwitch.editRules({ back: true }));
     case 'shareHistory':
       return fromMenu(await deps.autoSwitch.chooseShareHistory({ back: true }));
+    case 'accountDialog':
+      return fromMenu(await deps.autoSwitch.chooseAccountDialog({ back: true }));
     case 'tokenUsage':
       return fromMenu(await deps.autoSwitch.chooseTokenUsage({ back: true }));
+    case 'requestLog':
+      return fromMenu(await deps.autoSwitch.chooseRequestLog({ back: true }));
+    case 'cswapTerminal':
+      return fromMenu(await deps.autoSwitch.chooseTerminalLook({ back: true }));
     case 'statusBar':
       return openStatusBarPage(deps);
     case 'notifications':

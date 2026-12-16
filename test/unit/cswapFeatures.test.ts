@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { autoSwitchRuleArgs, ruleMatches, validateRuleInput } from '../../src/core/cli/autoSwitchRules';
 import { cliError } from '../../src/core/cli/cliErrors';
-import { CswapCli, addArgs, addTokenArgs, manageArgs, parseAddOutput, parseRemoveOutput, tokenKind, type AddResult, type CliOutcome, type ManageOperation } from '../../src/core/cli/cswapCli';
+import { CswapCli, addArgs, addTokenArgs, isSessionKey, manageArgs, parseAddOutput, parseRemoveOutput, tokenKind, type AddResult, type CliOutcome, type ManageOperation } from '../../src/core/cli/cswapCli';
 import { UPGRADE_ARGS, isNewer, latestFromPypi, upgradeCommandByName, upgradeTool } from '../../src/core/cli/cswapUpdate';
 import {
   exportArgs,
@@ -231,6 +231,11 @@ describe('cswap add-token', () => {
     assert.equal(tokenKind(`sk-ant-ort01-${'c'.repeat(40)}`), 'setup-token');
     assert.equal(tokenKind(KEY), 'api-key');
     assert.equal(tokenKind(`sk-ant-usr-${'d'.repeat(40)}`), 'api-key');
+    // A claude.ai session key is the browser's login cookie, not a token (cswap 1.6 refuses it).
+    const SESSION = `sk-ant-sid01-${'e'.repeat(40)}`;
+    assert.equal(isSessionKey(` ${SESSION}`), true);
+    assert.equal(isSessionKey(KEY), false);
+    assert.equal(tokenKind(SESSION), undefined);
     for (const bad of ['', 'sk-ant-short', `${SETUP} extra`, `${SETUP}\nsecond`, `Bearer ${SETUP}`, `sk-ant-oat01-${'A'.repeat(30)}"`]) {
       assert.equal(tokenKind(bad), undefined, JSON.stringify(bad.slice(0, 20)));
     }

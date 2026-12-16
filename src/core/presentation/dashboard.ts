@@ -28,6 +28,8 @@ import {
   hasUnavailableUsage,
   relativeAge,
   shownOrganization,
+  usableAgainAt,
+  usableAgainText,
   type PresentationOptions,
   type Translate,
 } from './accountTree';
@@ -292,6 +294,10 @@ function freshnessSection(account: Account, snapshot: AccountsSnapshot, options:
     facts.push({ label: t('Usage fetched'), value: `${options.formatDateTime(fetched)} (${relativeAge(age ?? options.now - fetched, t)})` });
   } else if (age !== undefined) {
     facts.push({ label: t('Usage fetched'), value: relativeAge(age, t) });
+  }
+  const usableAt = usableAgainAt(account, options.now);
+  if (usableAt !== undefined) {
+    facts.push({ label: t('Usable again'), value: usableAgainText(usableAt, options) });
   }
   const login = epochOf(account.loginExpiresAt);
   if (login !== undefined) {

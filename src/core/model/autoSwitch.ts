@@ -150,11 +150,23 @@ export interface AutoSwitchRules {
   readonly headerProbe?: boolean;
   /** `usage.fableProbe`: with the header probe, also a 1-token Fable request for Fable's weekly limit. */
   readonly fableProbe?: boolean;
+  /** `usage.requestLog` (1.3): one log line per usage request, to trace a 429. */
+  readonly requestLog?: boolean;
+  /** `claude.disableAccountDialog` (1.6): open Claude Code sessions carry on after a switch without asking. */
+  readonly disableAccountDialog?: boolean;
+  /** `updates.check`: cswap's own daily check, which prints a hint when a newer release exists. */
+  readonly updatesCheck?: boolean;
+  /** `ui.theme`: colours of cswap's terminal output. */
+  readonly theme?: string;
+  /** `ui.orgTag`: the `[org]` tag in cswap's terminal output. */
+  readonly orgTag?: string;
   /** Keys explicitly set by the user (others are cswap defaults). */
   readonly customized: readonly string[];
+  /** The keys this cswap lists: a key missing here needs a newer cswap. Absent: every key is assumed known. */
+  readonly known?: readonly string[];
 }
 
-export type RuleField = keyof Omit<AutoSwitchRules, 'customized'>;
+export type RuleField = keyof Omit<AutoSwitchRules, 'customized' | 'known'>;
 
 /** Expected JSON type of each rule; values of any other type are ignored. */
 const RULE_TYPES: Readonly<Record<RuleField, 'number' | 'string' | 'boolean'>> = {
@@ -170,6 +182,11 @@ const RULE_TYPES: Readonly<Record<RuleField, 'number' | 'string' | 'boolean'>> =
   shareHistory: 'boolean',
   headerProbe: 'boolean',
   fableProbe: 'boolean',
+  requestLog: 'boolean',
+  disableAccountDialog: 'boolean',
+  updatesCheck: 'boolean',
+  theme: 'string',
+  orgTag: 'string',
 };
 
 const RULE_KEYS: Readonly<Record<string, RuleField>> = {
@@ -185,7 +202,17 @@ const RULE_KEYS: Readonly<Record<string, RuleField>> = {
   'run.shareHistory': 'shareHistory',
   'usage.headerProbe': 'headerProbe',
   'usage.fableProbe': 'fableProbe',
+  'usage.requestLog': 'requestLog',
+  'claude.disableAccountDialog': 'disableAccountDialog',
+  'updates.check': 'updatesCheck',
+  'ui.theme': 'theme',
+  'ui.orgTag': 'orgTag',
 };
+
+/** Whether the installed cswap has this setting; true while that is not known. */
+export function knowsSetting(rules: Pick<AutoSwitchRules, 'known'> | undefined, key: string): boolean {
+  return rules?.known === undefined || rules.known.includes(key);
+}
 
 /** The `AutoSwitchRules` field a cswap setting key is read into; undefined for settings not read. */
 export function ruleField(key: string): RuleField | undefined {
@@ -208,6 +235,7 @@ export function parseAutoSwitchRules(stdout: string): AutoSwitchRules | undefine
   }
   const rules: Record<string, unknown> = {};
   const customized: string[] = [];
+  const known: string[] = [];
   for (const entry of root['settings'] as unknown[]) {
     if (!isRecord(entry) || typeof entry['key'] !== 'string') {
       continue;
@@ -216,6 +244,7 @@ export function parseAutoSwitchRules(stdout: string): AutoSwitchRules | undefine
     if (field === undefined) {
       continue;
     }
+    known.push(entry['key']);
     const value = entry['value'];
     const typeMatches = typeof value === RULE_TYPES[field] && (typeof value !== 'number' || Number.isFinite(value));
     if (typeMatches) {
@@ -225,5 +254,5 @@ export function parseAutoSwitchRules(stdout: string): AutoSwitchRules | undefine
       customized.push(entry['key']);
     }
   }
-  return { ...(rules as Omit<AutoSwitchRules, 'customized'>), customized };
+  return { ...(rules as Omit<AutoSwitchRules, 'customized' | 'known'>), customized, known };
 }

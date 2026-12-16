@@ -9,7 +9,7 @@ src/
     cli/
       processRunner.ts         spawn wrapper: shell:false, timeout, stdout bound, cancellation
       executableResolver.ts    setting → absolute PATH entries → ~/.local/bin
-      cswapCli.ts              adapter: list/status/switch, auto, config, management, map, add, transfer
+      cswapCli.ts              adapter: list/status/switch, auto, config, management, map, add, login, desktop, tokens, transfer
       transfer.ts              export / import / import-usage arguments and stderr summaries
       cliErrors.ts, version.ts
     model/                     tolerant parsers, normalized types, list/status reconciliation
@@ -70,6 +70,7 @@ Successful resolutions are cached until the setting changes, the workspace folde
 ## Switching, status bar and quick switch (Phase 3)
 - `CswapCli.switch(target)` builds arguments only from a validated integer slot or one of the two known strategies (`switchArgs`); emails/aliases are never passed and `--force` is never used. A switch gets a timeout of at least 120 s and is not cancellable, so a credential rewrite is never killed half-way. A non-zero exit with the CLI's JSON error envelope becomes `cli-reported-error` (type kept, message redacted).
 - `SwitchService` allows one switch at a time (`busy` otherwise) and **always** follows it — even after a failure — with a `requireFresh` + `verifyActive` refresh. The outcome carries a verification: `confirmed` only when list and status agree on the expected slot; `mismatch` or `unverified` otherwise. The UI says "switched" only for `confirmed`.
+- **Never switch to a dead login** (`needsSignIn`: `loginExpiresAt` passed, or `usageStatus` `relogin_required` / `no_credentials`): cswap's `switch_to` does not check this, and its rotation and `best` / `next-available` strategies skip only disabled slots and slots without stored files (`_account_is_switchable`). The picker groups such accounts under *Needs signing in again* with a `signIn` action; `runSwitch` (every slot switch: menu, dashboard, auto-switch *Switch now*) refuses them and offers *Sign In Again*; and while any non-active account needs signing in, a strategy is resolved by the extension (`strategyTarget`, from the picker's *available* group: most quota left, or the next slot round) and sent as a slot switch.
 - Quick switch (`Cswap: Switch Account…`, status bar click, view toolbar): strategies first, then accounts in slot order, searchable by slot, alias, email, plan and usage text. Picking the active account does nothing. A modal confirmation precedes every switch (`cswapManager.confirmSwitch`, default on). Account rows in the tree have an inline "Switch to This Account" action.
 - Status bar (`cswapManager.statusBar.mode`: `slotUsage` default, `slot`, `nameUsage`, `hidden`): level icon + warning/error background, `$(history)` when stale, spinner while switching; at most two windows are shown, otherwise the fullest. Account text is sanitized so it cannot inject `$(icon)` syntax; the tooltip is an untrusted Markdown summary.
 - `AutoRefreshController` runs the scheduler while any consumer (Accounts view visible, status bar shown) needs data and the window is focused. The extension activates `onStartupFinished` so the status bar is available without opening the view.
@@ -120,7 +121,7 @@ Accepted: reversible actions (enable, clear threshold) run without a modal; abso
 
 ## Decisions
 - **TypeScript 5.9**: TS 7.0 (latest) is not yet supported by typescript-eslint (`<6.1.0`).
-- **node:test** for unit tests (no VS Code needed). Extension-host tests use `@vscode/test-cli` (mocha, `tdd` UI) and can run against a local VS Code via `VSCODE_EXECUTABLE`; `activate()` returns a small test API only in `ExtensionMode.Test`.
+- **node:test** for unit tests (no VS Code needed). Extension-host tests use `@vscode/test-cli` (mocha, `tdd` UI) and can run against a local VS Code via `VSCODE_EXECUTABLE`; `activate()` returns a small test API only in `ExtensionMode.Test`. The test host runs on the machine's real accounts, so in `ExtensionMode.Test` the extension shows none of its own notices (login expiry, weekly reset, usage alert), skips the startup cswap update check and the first-run dialog style, and keeps its pickers open on focus loss (`keepPickersOpenOnFocusLoss`): each of these used to land in a test's stubs or close the picker a test was driving. Tests pick rows on the picker itself (`TestApi.onDidShowPicker` carries it): VS Code's extension host sends a shown picker's later changes on the next event-loop turn, so a row set and then accepted is waited for one turn, where moving the selection with keys raced the picker. The real-CLI no-op switch test is opt-in (`CSWAP_E2E_MUTATE=1`), since an auto-switch in another window could move the active account between its read and its switch.
 - **esbuild** bundle to `dist/extension.js`; tests are compiled separately by `tsc` to `out/`.
 - **Engine `^1.90.0`** with `@types/vscode ~1.90.0`; `@types/node ~20.19` matches the oldest supported extension-host Node.
 
@@ -247,3 +248,39 @@ An independent read-only review of the 0.3.0 auto-switch code found 1 medium, 7 
 - Pure model (`src/core/model/usageHistory.ts`): readings of one account closer than 30 minutes are thinned (the newest reading replaces a tail that came too soon, so points stay ≥ 30 minutes apart plus the latest); 8 days are kept; at most 3000 readings in all (oldest dropped first). The file is parsed defensively (version 1, 16-hex keys, bounded names and values); anything else is "damaged" and the history starts afresh, with a log line that carries no data. Readings dated more than an hour ahead (`HISTORY_MAX_AHEAD_MS`) are dropped both when the file is read and when a snapshot's readings are taken, so a future-dated point can neither outlive pruning nor win the cap. Series values are read with `Object.hasOwn` (`pointValue`), so a window named `constructor` never reads an inherited member.
 - Storage: `usage-history.json` in `globalStorageUri`, read on first use, written at most every 10 minutes and on close (synchronously in `dispose`): the new readings are merged with the file on disk (another window may have written), written to a temporary file and renamed over it (retried briefly on Windows). A file watcher reloads it when another window writes or clears it. **Cswap: Clear Usage History** asks in a modal and deletes the file.
 - Dashboard: `buildDashboardModel` gets the history through `DashboardOptions.usageHistory` (only while recording is on) and adds a **Last 7 days** section to the account detail, for the 7-day window and the limiting window (`fullestWindow`) when that is another one. `summarizeWindow` gives the readings of the last 7 days and `averagePerDay`: the rises between consecutive readings (a drop is a reset and is left out) over the measured span, only with ≥ 3 readings over ≥ 1 day; otherwise "Not enough readings yet". The webview draws an inline SVG (`createElementNS`, no HTML parsing): a polyline from the first to the last real reading (nothing extended to now or beyond), a thin baseline, `--vscode-charts-blue`, `Highlight` in forced colours.
+
+## cswap 1.3–1.7 features (2026-12-16)
+Every cswap release is now adopted, not only marked as tested. What each release added, as the extension uses it, is in `docs/CLI-CONTRACT.md`.
+
+**Settings.**
+- `AUTO_SWITCH_RULE_KEYS` (`src/core/cli/autoSwitchRules.ts`) holds every cswap 1.7 key the extension writes, each validated by `validateRuleInput`: on/off keys (`BOOLEAN_RULE_KEYS`) accept `true`/`false` only, and `ui.theme` / `ui.orgTag` accept their documented choices.
+- `parseAutoSwitchRules` records the keys the installed cswap lists (`known`):
+  - `knowsSetting` tells whether a key exists in the installed cswap.
+  - In Quick Settings, `cswapSettingValue` gives `null` for a missing key, and the row reads *needs cswap 1.x*.
+  - Opening such a row offers the cswap update (`offerCswapUpdate`) instead of writing.
+- `claude.disableAccountDialog` decides how the switch confirmations describe open sessions (`sessionsAfterSwitchText`). `SwitchFlowDependencies.sessionsCarryOn` reads it from the loaded rules.
+- Turning it on is confirmed first: cswap edits Claude Code's own `settings.json`, and the account switched to gets the conversation. Including API-key accounts in auto-switch is confirmed too, as a warning, since they are billed per token.
+
+**Sign-in.** `SignInRunner.open` asks how to sign in (`askHow`, last choice in `globalState` under `cswapManager.signInMethod`) and, for a new account, for an optional address (`isPrefillEmail`). `signInArgs` adds `--browser`/`--sso`, and `--email` only without a slot.
+
+**Claude Desktop data.** `deleteDesktopDataOf` (`src/vscode/accountApps.ts`):
+1. Reads `cswap desktop` (`parseDesktopList`, emails dropped).
+2. Stops when the window was never opened or is open.
+3. Confirms with the folder's size (risky).
+4. Runs `desktop N --delete` as a mutation with `y` on stdin. The result is read by `parseDesktopDeleteOutput`.
+
+The menu entry only shows on macOS and Windows, for accounts with a sign-in.
+
+**Usable again.**
+- `availability` (`src/core/presentation/format.ts`) prefers cswap 1.6's `usableAt`. Otherwise it uses the latest reset of the overall windows at 100% or more: one with no reset time blocks without an end, and one whose reset has passed blocks nothing.
+- `sortAccounts(…, 'usableFirst')` follows `list --usable-first`: usable, then blocked by end time (no end last), then unknown.
+- `usableAgainAt` / `usableAgainText` feed the tree row and tooltip, the picker's detail line and the order of its *At limit* group, and the dashboard freshness facts.
+
+**Token counts.**
+- `CswapCli.tokenCounts` runs `tokens --json --hours H --limit 50` as a read, and `parseTokenReport` (`src/core/model/tokens.ts`) reads it. The dashboard keeps a `TokenState` (idle, loading with the previous report, ready, error, unsupported) in `DashboardController`.
+- Nothing runs until the webview sends `loadTokens` with one of the offered periods (`parseWebviewMessage` refuses any other number). The state turns `loading` before the first await, so a second request meanwhile is ignored. Closing the panel aborts the read (the runner kills cswap) and resets the state to `idle`. An unexpected failure ends in `error`, never stuck in `loading`. Before cswap 1.6 the state is `unsupported`, and the panel offers `updateCswap`.
+- Version checks go through `CswapVersionProvider`: each caller passes what it needs (`supportsSignIn`, `supportsDesktopAndRemoteControl`, `supportsTokenCounts`). The version known from the update check is used only when it is enough; otherwise cswap is asked again, since it may have been upgraded outside the extension.
+- `buildTokenView` (`src/core/presentation/tokenView.ts`) builds the totals per account, with names from the snapshot, plus a total row that does not add up prompts. It also builds the prompts newest first and the notes (estimate, requests right after a switch, split prompts).
+- The webview draws two tables (`numberTable`: text left, numbers right, tabular figures, `aria-label`, a `title` on text cells cut short) and a segmented period choice with `aria-pressed`. Nothing is stored.
+- Accessibility: buttons that do nothing while loading use `aria-disabled` instead of `disabled`, so they keep focus. A control that disappears (*Show token counts*) hands focus to the panel heading (`data-focus-fallback`). One `role="status"` line stays in place, and its text changes only when the status does: reading, error or the cswap version needed. The active account's badge has its name in words for screen readers.
+

@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { isValidTokenEmail, tokenKind, type TokenKind } from '../core/cli/cswapCli';
+import { isSessionKey, isValidTokenEmail, tokenKind, type TokenKind } from '../core/cli/cswapCli';
 import type { AccountsSnapshot } from '../core/model/types';
 import { canSignInAgain } from '../core/presentation/accountActions';
 import { loginDue, slotLabel } from '../core/presentation/accountTree';
@@ -416,6 +416,9 @@ function validateTokenEmail(input: string, snapshot: AccountsSnapshot): string |
 function validateToken(input: string): string | vscode.InputBoxValidationMessage | undefined {
   if (input.trim() === '') {
     return t('Paste the token here.');
+  }
+  if (isSessionKey(input)) {
+    return t('This is a claude.ai session key (the browser\'s login cookie), which Claude Code cannot sign in with. Use "Sign in to another account…" instead, or create a setup-token with "claude setup-token".');
   }
   switch (tokenKind(input)) {
     case undefined:

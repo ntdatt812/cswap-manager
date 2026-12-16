@@ -229,6 +229,70 @@ export interface DashboardStrings {
   readonly matchCount: string;
 }
 
+/** One account's tokens in the period (`cswap tokens`, cswap 1.6); counts already formatted. */
+export interface TokenTotalsRow {
+  /** Undefined for the requests cswap could not put on an account, and for the total row. */
+  readonly slot?: number;
+  readonly name: string;
+  readonly active: boolean;
+  readonly total?: boolean;
+  readonly sent: string;
+  readonly received: string;
+  readonly prompts: string;
+  readonly calls: string;
+  readonly cacheHit: string;
+}
+
+export interface TokenPromptRow {
+  readonly when: string;
+  /** `#2`, or `#1 → #2` when a switch split the prompt. */
+  readonly accounts: string;
+  readonly project: string;
+  readonly models: string;
+  readonly calls: string;
+  readonly sent: string;
+  readonly received: string;
+  readonly peak: string;
+}
+
+export interface TokenStrings {
+  readonly heading: string;
+  readonly intro: string;
+  readonly show: string;
+  readonly reload: string;
+  readonly loading: string;
+  readonly updateCswap: string;
+  readonly periodLabel: string;
+  readonly columnAccount: string;
+  readonly columnSent: string;
+  readonly columnReceived: string;
+  readonly columnPrompts: string;
+  readonly columnCalls: string;
+  readonly columnCacheHit: string;
+  readonly promptsHeading: string;
+  readonly columnTime: string;
+  readonly columnProject: string;
+  readonly columnModel: string;
+  readonly columnPeak: string;
+  readonly empty: string;
+}
+
+/** Token counts, read only when asked for (cswap reads every Claude Code log of the period). */
+export interface TokenView {
+  readonly state: 'idle' | 'loading' | 'ready' | 'error' | 'unsupported';
+  readonly hours: number;
+  readonly periods: ReadonlyArray<{ readonly hours: number; readonly label: string }>;
+  /** What went wrong, or which cswap is needed. */
+  readonly message?: string;
+  /** "read 2m ago". */
+  readonly readText?: string;
+  readonly totals: readonly TokenTotalsRow[];
+  /** Newest first. */
+  readonly prompts: readonly TokenPromptRow[];
+  readonly notes: readonly string[];
+  readonly strings: TokenStrings;
+}
+
 export type DashboardState = 'loading' | 'error' | 'empty' | 'ready';
 
 export interface DashboardModel {
@@ -254,6 +318,8 @@ export interface DashboardModel {
   /** Strategy switching is possible (data loaded, nothing running). */
   readonly canSwitch: boolean;
   readonly strings: DashboardStrings;
+  /** Token counts per account and prompt (cswap 1.6); absent until the host adds them. */
+  readonly tokens?: TokenView;
 }
 
 export type SwitchStrategyName = 'best' | 'next-available';
@@ -270,4 +336,6 @@ export type WebviewToHost =
   | { readonly type: 'manageAccount'; readonly action: AccountActionId; readonly slot: number }
   | { readonly type: 'openSettings' }
   | { readonly type: 'openAutoSwitch' }
-  | { readonly type: 'showDiagnostics' };
+  | { readonly type: 'showDiagnostics' }
+  | { readonly type: 'loadTokens'; readonly hours: number }
+  | { readonly type: 'updateCswap' };

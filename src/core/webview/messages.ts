@@ -1,5 +1,6 @@
 import { ACCOUNT_ACTION_IDS, type WebviewToHost } from '../../shared/dashboardProtocol';
 import { isRecord } from '../model/json';
+import { TOKEN_PERIOD_HOURS } from '../model/tokens';
 
 /**
  * Strict allow-list for messages from the dashboard webview. Anything else — unknown types,
@@ -15,7 +16,12 @@ export function parseWebviewMessage(raw: unknown): WebviewToHost | undefined {
     case 'openSettings':
     case 'openAutoSwitch':
     case 'showDiagnostics':
+    case 'updateCswap':
       return { type: raw['type'] };
+    case 'loadTokens': {
+      const hours = raw['hours'];
+      return typeof hours === 'number' && TOKEN_PERIOD_HOURS.includes(hours) ? { type: 'loadTokens', hours } : undefined;
+    }
     case 'switchToAccount': {
       const slot = raw['slot'];
       return typeof slot === 'number' && Number.isSafeInteger(slot) && slot >= 0 ? { type: 'switchToAccount', slot } : undefined;

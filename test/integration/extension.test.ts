@@ -8,6 +8,7 @@ import * as vscode from 'vscode';
 import { displayNameKey } from '../../src/core/model/displayNames';
 import { signalReadDelay } from '../../src/core/service/activeSignal';
 import type { TestApi } from '../../src/extension';
+import type { ShownPicker } from '../../src/vscode/quickPick';
 import { useThemedDialogsOnce } from '../../src/vscode/dialogStyle';
 
 const EXTENSION_ID = 'nguyenthanhdat.cswap-manager';
@@ -52,17 +53,49 @@ async function waitFor(predicate: () => boolean, ms = 3_000): Promise<boolean> {
  * sent only once a picker is up: a picker can take a while to open on a busy machine, and a key
  * sent before it does nothing, which made fixed waits fail now and then.
  */
-function nextPicker(api: TestApi): Promise<void> {
-  return new Promise((resolve) => {
-    const subscription = api.onDidShowPicker(() => {
+function nextPicker(api: TestApi, within = 15_000): Promise<ShownPicker> {
+  const next = new Promise<ShownPicker>((resolve, reject) => {
+    // Fails with a reason instead of letting the test run into mocha's 60 s timeout.
+    const timer = setTimeout(() => {
       subscription.dispose();
+      reject(new Error(`no picker was shown within ${within / 1000} s`));
+    }, within);
+    const subscription = api.onDidShowPicker((picker) => {
+      subscription.dispose();
+      clearTimeout(timer);
       // The widget takes keyboard commands once it has rendered.
-      setTimeout(resolve, 100);
+      setTimeout(() => resolve(picker), 100);
     });
   });
+  // A test that failed before awaiting it must not leave an unhandled rejection to a later test.
+  next.catch(() => undefined);
+  return next;
 }
 
 const accept = () => vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
+
+/**
+ * Picks a row on the picker itself, then accepts it. Moving the selection with keys raced the
+ * picker on a busy machine; a row set here reaches the window on the next turn of the extension
+ * host's event loop (VS Code batches a shown picker's changes), so the accept waits for that.
+ */
+async function choose(picker: ShownPicker, row: (item: vscode.QuickPickItem, index: number, items: readonly vscode.QuickPickItem[]) => boolean): Promise<void> {
+  const quickPick = picker as vscode.QuickPick<vscode.QuickPickItem>;
+  const index = quickPick.items.findIndex((item, at) => row(item, at, quickPick.items));
+  const item = quickPick.items[index];
+  assert.ok(item, `${quickPick.title ?? ''}: no such row among ${quickPick.items.map((candidate) => candidate.label).join(' | ')}`);
+  quickPick.activeItems = [item];
+  await pause(50);
+  await accept();
+}
+
+const labelled = (text: string) => (item: vscode.QuickPickItem) => item.label.includes(text);
+
+/** The row after the one highlighted when the picker opened (its current value). */
+function after(current: vscode.QuickPickItem | undefined) {
+  return (item: vscode.QuickPickItem, index: number, items: readonly vscode.QuickPickItem[]) =>
+    current !== undefined && index > items.indexOf(current) && item.kind !== vscode.QuickPickItemKind.Separator;
+}
 
 suite('Cswap Manager (extension host)', () => {
   let api: TestApi;
@@ -119,7 +152,14 @@ suite('Cswap Manager (extension host)', () => {
     }
   });
 
-  test('switching to the already-active slot is a verified no-op (real CLI)', async function () {
+  // Opt-in like the threshold test: an auto-switch running in another VS Code window on the same
+  // accounts can move the active account between the read and the switch, which would then switch
+  // the real login back.
+  test('switching to the already-active slot is a verified no-op (opt-in: CSWAP_E2E_MUTATE=1)', async function () {
+    if (process.env['CSWAP_E2E_MUTATE'] !== '1') {
+      this.skip();
+      return;
+    }
     const refreshed = await api.refreshService.refresh({ trigger: 'manual', verifyActive: true, requireFresh: true });
     const activeSlot = refreshed.ok ? refreshed.snapshot.active.slot : undefined;
     if (activeSlot === undefined) {
@@ -251,19 +291,16 @@ suite('Cswap Manager (extension host)', () => {
       let shown = nextPicker(api);
       opened = vscode.commands.executeCommand('cswapManager.quickSettings', 'cswapVersion');
       await shown;
-      // Opens the cswap version screen on "Check now"; the third row is "Update automatically".
+      // Opens the cswap version screen, then switches "Update automatically" off and on again.
       shown = nextPicker(api);
       await accept();
-      await shown;
-      await vscode.commands.executeCommand('workbench.action.quickOpenSelectNext');
-      await vscode.commands.executeCommand('workbench.action.quickOpenSelectNext');
-      await pause(100);
+      let page = await shown;
       shown = nextPicker(api);
-      await accept();
+      await choose(page, labelled('Update automatically'));
       assert.ok(await waitFor(() => autoValue() === false), `autoUpdateCswap is ${String(autoValue())}`);
-      // The screen comes back on the same row.
-      await shown;
-      await accept();
+      // The screen comes back after each change.
+      page = await shown;
+      await choose(page, labelled('Update automatically'));
       assert.ok(await waitFor(() => autoValue() === true), `autoUpdateCswap is ${String(autoValue())}`);
     } finally {
       await vscode.commands.executeCommand('workbench.action.closeQuickOpen');
@@ -339,11 +376,9 @@ suite('Cswap Manager (extension host)', () => {
       await shown;
       shown = nextPicker(api);
       await accept();
-      await shown;
-      await vscode.commands.executeCommand('workbench.action.quickOpenSelectNext');
-      await pause(200);
+      const values = (await shown) as vscode.QuickPick<vscode.QuickPickItem>;
       shown = nextPicker(api);
-      await accept();
+      await choose(values, after(values.activeItems[0]));
       await shown;
       await vscode.commands.executeCommand('workbench.action.closeQuickOpen');
       await opened;

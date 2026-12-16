@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import type { CachedExecutableResolver } from '../core/cli/executableResolver';
-import { signInArgs } from '../core/cli/cswapCli';
-import { supportsSignIn, type CliVersion } from '../core/cli/version';
+import { isPrefillEmail, signInArgs, type SignInMethod } from '../core/cli/cswapCli';
+import { supportsSignIn, type CswapVersionProvider } from '../core/cli/version';
 import type { Account, AccountsSnapshot } from '../core/model/types';
 import { slotLabel } from '../core/presentation/accountTree';
 import { sanitizeLabel } from '../core/presentation/statusBar';
@@ -9,15 +9,28 @@ import { neutralizeLinks } from '../core/security/redact';
 import type { RefreshService } from '../core/service/refreshService';
 import { offerCswapUpdate } from './accountApps';
 import { t } from './presentation';
+import { askWithBack, BACK, pickOne } from './quickPick';
 import { createGuardedTerminal, GUARDED_ENV } from './terminals';
 
 export interface SignInDependencies {
   readonly resolver: Pick<CachedExecutableResolver, 'resolve'>;
   readonly refreshService: Pick<RefreshService, 'getState' | 'refresh'>;
   /** The installed cswap's version, when it can be read. */
-  readonly cswapVersion: () => Promise<CliVersion | undefined>;
+  readonly cswapVersion: CswapVersionProvider;
   readonly homeDir: string;
+  /** Remembers the way of signing in last used, which the next sign-in offers first. */
+  readonly memento?: vscode.Memento;
+  /** How to sign in; asked with a picker when absent (tests answer here). */
+  readonly chooseSignIn?: (slot: number | undefined) => Promise<SignInChoice | undefined>;
 }
+
+/** How a sign-in goes: cswap 1.3's `--browser`/`--sso`, and for a new account an address to pre-fill. */
+export interface SignInChoice {
+  readonly method: SignInMethod;
+  readonly email?: string;
+}
+
+const METHOD_KEY = 'cswapManager.signInMethod';
 
 /** The task type of a sign-in; tasks of other types are not this runner's. */
 export const SIGN_IN_TASK_TYPE = 'cswapManager.signIn';
@@ -71,7 +84,7 @@ export class SignInRunner implements vscode.Disposable {
 
   /** Whether the installed cswap has `cswap login`. */
   async available(): Promise<boolean> {
-    return supportsSignIn(await this.deps.cswapVersion());
+    return supportsSignIn(await this.deps.cswapVersion(supportsSignIn));
   }
 
   /** Signs in to a new account, or with `slot`, signs that stored account in again. */
@@ -94,18 +107,19 @@ export class SignInRunner implements vscode.Disposable {
   }
 
   private async open(slot: number | undefined): Promise<void> {
-    const version = await this.deps.cswapVersion();
+    const version = await this.deps.cswapVersion(supportsSignIn);
     if (!supportsSignIn(version)) {
       await offerCswapUpdate(t('Signing in from Cswap Manager needs cswap 1.3 or newer (installed: {0}).', version?.text ?? t('unknown')));
-      return;
-    }
-    const args = signInArgs(slot);
-    if (args === undefined) {
       return;
     }
     const resolution = await this.deps.resolver.resolve();
     if (!resolution.ok) {
       void vscode.window.showErrorMessage(t('The cswap executable was not found. Check the cswap path in Cswap Settings.'));
+      return;
+    }
+    const choice = await (this.deps.chooseSignIn ?? ((target) => this.askHow(target)))(slot);
+    const args = choice === undefined ? undefined : signInArgs(slot, choice);
+    if (args === undefined) {
       return;
     }
     const before = await this.accountsNow();
@@ -129,6 +143,59 @@ export class SignInRunner implements vscode.Disposable {
     } catch (error) {
       this.run = undefined;
       throw error;
+    }
+  }
+
+  /**
+   * The way to sign in, the last one used first; for a new account then an address to pre-fill
+   * (optional). Undefined when the person closed the picker.
+   */
+  private async askHow(slot: number | undefined): Promise<SignInChoice | undefined> {
+    const last = this.deps.memento?.get<string>(METHOD_KEY);
+    for (;;) {
+      const picked = await pickOne<vscode.QuickPickItem & { readonly method: SignInMethod }>(
+        [
+          {
+            label: `$(link-external) ${t('Open a sign-in link myself')}`,
+            detail: t('cswap prints a link: open it in the browser or profile where that account is signed in, then paste the code it shows into the terminal. Works for any account.'),
+            method: 'link',
+          },
+          {
+            label: `$(browser) ${t('In the default browser')}`,
+            detail: t('The default browser opens and signs in the account it is logged in to claude.ai with. No code to paste.'),
+            method: 'browser',
+          },
+          {
+            label: `$(organization) ${t('Single sign-on (SSO)')}`,
+            detail: t("For an organization's account that signs in through the organization's own login."),
+            method: 'sso',
+          },
+        ],
+        {
+          title: slot === undefined ? t('Sign in to another account') : t('Sign in to slot {0} again', slot),
+          placeholder: t('How do you want to sign in?'),
+          isActive: (item) => item.method === (last ?? 'link'),
+        },
+      );
+      if (picked === undefined) {
+        return undefined;
+      }
+      void this.deps.memento?.update(METHOD_KEY, picked.method);
+      if (slot !== undefined) {
+        return { method: picked.method };
+      }
+      const email = await askWithBack({
+        title: t('Sign in to another account'),
+        prompt: t('Email of the account to add, to pre-fill the sign-in page (optional). cswap then stores the account only if it signs in with this address. Press Enter to skip.'),
+        value: '',
+        validate: (input) => (input.trim() === '' || isPrefillEmail(input.trim()) ? undefined : t('Enter an email address, or leave it empty.')),
+      });
+      if (email === undefined) {
+        return undefined;
+      }
+      if (email !== BACK) {
+        return email.trim() === '' ? { method: picked.method } : { method: picked.method, email: email.trim() };
+      }
     }
   }
 

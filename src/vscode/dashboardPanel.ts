@@ -2,7 +2,10 @@ import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { HostToWebview } from '../shared/dashboardProtocol';
 import type { CliError } from '../core/cli/cliErrors';
+import type { CswapCli } from '../core/cli/cswapCli';
+import { supportsTokenCounts, type CswapVersionProvider } from '../core/cli/version';
 import { buildDashboardModel } from '../core/presentation/dashboard';
+import { buildTokenView, DEFAULT_TOKEN_HOURS, type TokenState } from '../core/presentation/tokenView';
 import { assessFreshness, type RefreshService } from '../core/service/refreshService';
 import type { AutoSwitchService } from '../core/service/autoSwitchService';
 import type { ManagementService } from '../core/service/managementService';
@@ -33,6 +36,10 @@ export interface DashboardDependencies {
   readonly autoSwitch: AutoSwitchService;
   /** Recorded readings for each account's "Last 7 days". */
   readonly usageHistory: UsageHistoryStore;
+  /** `cswap tokens` for the token counts, read when asked for. */
+  readonly cli?: Pick<CswapCli, 'tokenCounts'>;
+  /** The installed cswap's version, when it can be read. */
+  readonly cswapVersion?: CswapVersionProvider;
 }
 
 function escapeAttribute(value: string): string {
@@ -75,6 +82,10 @@ export class DashboardController implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private clock: ReturnType<typeof setInterval> | undefined;
   private pendingSelection: number | undefined;
+  /** Kept while VS Code runs: reading the logs again is a button away. */
+  private tokens: TokenState = { kind: 'idle', hours: DEFAULT_TOKEN_HOURS };
+  /** Stops a token read (cswap scans every log of the period) when the panel closes. */
+  private tokensRead: AbortController | undefined;
 
   constructor(private readonly deps: DashboardDependencies) {
     this.disposables.push(
@@ -172,6 +183,49 @@ export class DashboardController implements vscode.Disposable {
       case 'showDiagnostics':
         await vscode.commands.executeCommand('cswapManager.showDiagnostics');
         return true;
+      case 'loadTokens':
+        void this.loadTokens(message.hours);
+        return true;
+      case 'updateCswap':
+        await vscode.commands.executeCommand('cswapManager.checkCswapUpdate');
+        return true;
+    }
+  }
+
+  /** `cswap tokens --json` for the period; one read at a time. */
+  private async loadTokens(hours: number): Promise<void> {
+    const { cli, cswapVersion } = this.deps;
+    if (this.tokens.kind === 'loading' || cli === undefined || cswapVersion === undefined) {
+      return;
+    }
+    // Marked as loading before the first await, so a second click meanwhile is ignored.
+    const previous = this.tokens.kind === 'ready' ? { report: this.tokens.report, readAt: this.tokens.readAt } : undefined;
+    this.tokens = { kind: 'loading', hours, ...(previous === undefined ? {} : { previous }) };
+    this.postState();
+    const read = new AbortController();
+    this.tokensRead = read;
+    let next: TokenState;
+    try {
+      const version = await cswapVersion(supportsTokenCounts);
+      if (!supportsTokenCounts(version)) {
+        next = { kind: 'unsupported', hours, installed: version?.text ?? t('unknown') };
+      } else {
+        const outcome = await cli.tokenCounts(hours, read.signal);
+        next = outcome.ok
+          ? { kind: 'ready', hours, report: outcome.value, readAt: Date.now() }
+          : { kind: 'error', hours, message: this.deps.describeError(outcome.error) };
+      }
+    } catch {
+      next = { kind: 'error', hours, message: t('Token counts could not be read.') };
+    } finally {
+      if (this.tokensRead === read) {
+        this.tokensRead = undefined;
+      }
+    }
+    // A read stopped by closing the panel leaves nothing behind: the panel starts afresh next time.
+    if (!read.signal.aborted) {
+      this.tokens = next;
+      this.postState();
     }
   }
 
@@ -184,8 +238,8 @@ export class DashboardController implements vscode.Disposable {
   }
 
   private switchFlowDeps() {
-    const { refreshService, switchService, configuration, homeDir } = this.deps;
-    return { refreshService, switchService, configuration, homeDir };
+    const { refreshService, switchService, configuration, homeDir, autoSwitch } = this.deps;
+    return { refreshService, switchService, configuration, homeDir, sessionsCarryOn: () => autoSwitch.getState().rules?.disableAccountDialog };
   }
 
   private onVisibilityChanged(): void {
@@ -201,6 +255,11 @@ export class DashboardController implements vscode.Disposable {
   }
 
   private onPanelDisposed(): void {
+    if (this.tokensRead !== undefined) {
+      this.tokensRead.abort();
+      this.tokensRead = undefined;
+      this.tokens = { kind: 'idle', hours: this.tokens.hours };
+    }
     if (this.clock !== undefined) {
       clearInterval(this.clock);
       this.clock = undefined;
@@ -247,6 +306,7 @@ export class DashboardController implements vscode.Disposable {
     });
     // Keep the tab title in the chosen language after a language change.
     this.panel.title = t('Cswap Dashboard');
-    this.post({ type: 'state', model });
+    const tokens = this.deps.cli === undefined ? undefined : buildTokenView(this.tokens, state.snapshot, options);
+    this.post({ type: 'state', model: tokens === undefined ? model : { ...model, tokens } });
   }
 }

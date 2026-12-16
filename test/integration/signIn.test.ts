@@ -42,6 +42,8 @@ function runner(version: string): { runner: SignInRunner; messages: string[]; re
     },
     cswapVersion: () => Promise.resolve(parseCliVersion(`cswap ${version}`)),
     homeDir: os.homedir(),
+    // The way to sign in is answered here; the picker is not part of what is tested.
+    chooseSignIn: () => Promise.resolve({ method: 'link' }),
   } as unknown as SignInDependencies;
   const created = new SignInRunner(deps);
   return {

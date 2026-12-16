@@ -383,6 +383,11 @@
         "category": "Cswap"
       },
       {
+        "command": "cswapManager.deleteDesktopData",
+        "title": "%command.deleteDesktopData.title%",
+        "category": "Cswap"
+      },
+      {
         "command": "cswapManager.autoSwitch",
         "title": "%command.autoSwitch.title%",
         "category": "Cswap",
@@ -615,6 +620,10 @@
         {
           "command": "cswapManager.remoteControlAs",
           "when": "false"
+        },
+        {
+          "command": "cswapManager.deleteDesktopData",
+          "when": "false"
         }
       ],
       "view/item/context": [
@@ -677,6 +686,11 @@
           "command": "cswapManager.removeAccount",
           "when": "view == cswapManager.accounts && viewItem =~ /^cswap\\.account:/",
           "group": "9_danger@1"
+        },
+        {
+          "command": "cswapManager.deleteDesktopData",
+          "when": "view == cswapManager.accounts && viewItem =~ /^cswap\\.account:.*:login(:|$)/ && (isMac || isWindows)",
+          "group": "9_danger@2"
         },
         {
           "command": "cswapManager.openClaudeAs",
@@ -861,13 +875,15 @@
             "slot",
             "mostUsed",
             "leastUsed",
-            "soonestReset"
+            "soonestReset",
+            "usableFirst"
           ],
           "enumDescriptions": [
             "%config.sortOrder.slot%",
             "%config.sortOrder.mostUsed%",
             "%config.sortOrder.leastUsed%",
-            "%config.sortOrder.soonestReset%"
+            "%config.sortOrder.soonestReset%",
+            "%config.sortOrder.usableFirst%"
           ],
           "order": 6,
           "markdownDescription": "%config.sortOrder.description%"

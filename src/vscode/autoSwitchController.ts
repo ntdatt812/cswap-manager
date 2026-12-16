@@ -3,6 +3,8 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
   AUTO_SWITCH_STRATEGIES,
+  CSWAP_THEMES,
+  ORG_TAG_MODES,
   THRESHOLD_RANGE,
   ruleMatches,
   ruleUpdate,
@@ -11,7 +13,7 @@ import {
   type AutoSwitchStrategy,
 } from '../core/cli/autoSwitchRules';
 import type { CswapCli } from '../core/cli/cswapCli';
-import { findEvent, type AutoSwitchRules, type AutoTickResult } from '../core/model/autoSwitch';
+import { findEvent, knowsSetting, type AutoSwitchRules, type AutoTickResult } from '../core/model/autoSwitch';
 import { relativeAge } from '../core/presentation/accountTree';
 import { formatPercent } from '../core/presentation/format';
 import { limitNames, limitProfileOf, switchThresholdHelp, weeklyThresholdHelp, weeklyThresholdVisible, type LimitProfile } from '../core/presentation/limits';
@@ -20,7 +22,10 @@ import {
   autoSwitchStrategyDetail,
   autoSwitchStrategyLabel,
   cooldownLabel,
+  cswapThemeLabel,
+  orgTagLabel,
   refreshLabel,
+  sessionsAfterSwitchText,
   shareHistoryOn,
   tokenUsageLabel,
   tokenUsageLevel,
@@ -40,6 +45,7 @@ import type { OperationGate } from '../core/service/operationGate';
 import type { RefreshService } from '../core/service/refreshService';
 import type { SwitchService } from '../core/service/switchService';
 import { renderTooltip } from './accountsTreeProvider';
+import { offerCswapUpdate } from './accountApps';
 import { CONFIG_SECTION, type ExtensionConfiguration } from './configuration';
 import { confirm } from './confirm';
 import type { Logger } from './logger';
@@ -406,6 +412,200 @@ export class AutoSwitchController implements vscode.Disposable {
   }
 
   /**
+   * `claude.disableAccountDialog` (cswap 1.6). Claude Code ties an open session to the account that
+   * started it: after a switch each session stops and asks, and one working in the background is
+   * ended. cswap can turn that question off in Claude Code's own settings.json, for sessions started
+   * afterwards; their conversation then goes on, on the new account. Asked before turning it on.
+   */
+  async chooseAccountDialog(options: MenuOptions = {}): Promise<MenuResult> {
+    const rules = await this.freshRules();
+    if (!(await this.hasSetting(rules, 'claude.disableAccountDialog', t('Open sessions after a switch'), '1.6'))) {
+      return 'done';
+    }
+    return this.pickSetting(
+      t('Open sessions after a switch'),
+      t("A cswap setting that changes Claude Code's settings.json, for sessions started afterwards."),
+      [
+        {
+          label: t('Ask first'),
+          detail: t('Claude Code default. After a switch each open session stops and asks whether to go on with the new account; one working in the background is ended.'),
+          value: false,
+        },
+        {
+          label: t('Carry on without asking'),
+          detail: t('Open sessions keep working, on the account switched to, which gets their conversation so far.'),
+          value: true,
+        },
+      ],
+      rules?.disableAccountDialog ?? false,
+      options,
+      async (carryOn) => {
+        if (carryOn && !(await this.confirmCarryOn())) {
+          return;
+        }
+        if (await this.applyRule('claude.disableAccountDialog', String(carryOn))) {
+          void vscode.window.showInformationMessage(
+            carryOn
+              ? t('Claude Code sessions started from now on carry on after a switch. Restart the open ones for it to apply to them.')
+              : t('Claude Code sessions started from now on ask again after a switch.'),
+          );
+        }
+      },
+    );
+  }
+
+  private async confirmCarryOn(): Promise<boolean> {
+    const proceed = t('Carry On');
+    const choice = await confirm(
+      {
+        question: t('Let Claude Code sessions carry on after a switch?'),
+        detail: [
+          t("cswap sets CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 in Claude Code's own settings.json."),
+          t('A session started from then on keeps working after a switch, on the new account, and that account gets the conversation so far. Sessions already open keep asking until restarted; an organization that limits data retention may still ask.'),
+        ],
+      },
+      proceed,
+    );
+    return choice === proceed;
+  }
+
+  /** `usage.requestLog` (cswap 1.3): one line per usage request in cswap's log, to trace a refused (429) reading. */
+  async chooseRequestLog(options: MenuOptions = {}): Promise<MenuResult> {
+    const rules = await this.freshRules();
+    if (!(await this.hasSetting(rules, 'usage.requestLog', t('Usage request log'), '1.3'))) {
+      return 'done';
+    }
+    return this.pickSetting(
+      t('Usage request log'),
+      t('A cswap setting, for tracing why usage readings fail.'),
+      [
+        { label: t('Off'), detail: t('cswap default.'), value: false },
+        {
+          label: t('On'),
+          detail: t("cswap writes one line per usage request to its log file (account slot, request id), no tokens. For a report to cswap's author when readings keep failing."),
+          value: true,
+        },
+      ],
+      rules?.requestLog ?? false,
+      options,
+      (value) => this.applyRule('usage.requestLog', String(value)),
+    );
+  }
+
+  /**
+   * `autoswitch.includeApiKeyAccounts`: whether auto-switch and the strategies may move onto accounts
+   * added with an API key. Those bill per token instead of using a plan's quota, so it is off by default.
+   */
+  async chooseApiKeyAccounts(options: MenuOptions = {}): Promise<MenuResult> {
+    const rules = await this.freshRules();
+    if (!(await this.hasSetting(rules, 'autoswitch.includeApiKeyAccounts', t('API-key accounts'), '1.2'))) {
+      return 'done';
+    }
+    return this.pickSetting(
+      t('API-key accounts'),
+      t('These are cswap settings; they also apply to `cswap auto` in a terminal.'),
+      [
+        { label: t('Skipped'), detail: t('Automatic switches never land on an account added with an API key. cswap default.'), value: false },
+        { label: t('Included'), detail: t('Automatic switches may land on them. API keys are billed per token, not from a plan.'), value: true },
+      ],
+      rules?.includeApiKeyAccounts ?? false,
+      options,
+      async (include) => {
+        if (include && !(await this.confirmApiKeyAccounts())) {
+          return;
+        }
+        await this.applyRule('autoswitch.includeApiKeyAccounts', String(include));
+      },
+    );
+  }
+
+  private async confirmApiKeyAccounts(): Promise<boolean> {
+    const proceed = t('Include Them');
+    const choice = await confirm(
+      {
+        question: t('Let automatic switches land on API-key accounts?'),
+        detail: t("Requests sent on an API key are billed per token to that key's account, not taken from a plan."),
+        risky: true,
+      },
+      proceed,
+    );
+    return choice === proceed;
+  }
+
+  /** `ui.theme` and `ui.orgTag`: how cswap's own output looks in a terminal (`cswap run`, sign-in, `cswap list`). */
+  async chooseTerminalLook(options: MenuOptions = {}): Promise<MenuResult> {
+    let focus: 'ui.theme' | 'ui.orgTag' = 'ui.theme';
+    for (;;) {
+      const rules = await this.freshRules();
+      const picked = await pickOne(
+        [
+          { label: `$(paintcan) ${t('Colours')}`, description: cswapThemeLabel(rules?.theme, t), key: 'ui.theme' as const },
+          { label: `$(organization) ${t('[org] tag beside accounts')}`, description: orgTagLabel(rules?.orgTag, t), key: 'ui.orgTag' as const },
+        ],
+        {
+          title: t('cswap in the terminal'),
+          placeholder: t('These are cswap settings for its own output in a terminal.'),
+          back: options.back === true,
+          isActive: (item) => item.key === focus,
+        },
+      );
+      if (picked === BACK) {
+        return 'back';
+      }
+      if (picked === undefined) {
+        return 'closed';
+      }
+      focus = picked.key;
+      if (!(await this.hasSetting(rules, picked.key, picked.key === 'ui.theme' ? t('Colours') : t('[org] tag beside accounts'), '1.2'))) {
+        return 'done';
+      }
+      const result =
+        picked.key === 'ui.theme'
+          ? await this.pickSetting(
+              t('Colours'),
+              t('Colours of cswap output in a terminal.'),
+              CSWAP_THEMES.map((value) => ({ label: cswapThemeLabel(value, t), ...(value === 'auto' ? { detail: t('cswap asks the terminal for its background colour.') } : {}), value })),
+              rules?.theme,
+              { back: true },
+              (value) => this.applyRule('ui.theme', value),
+            )
+          : await this.pickSetting(
+              t('[org] tag beside accounts'),
+              t('Marks accounts of an organization in cswap output.'),
+              ORG_TAG_MODES.map((value) => ({ label: orgTagLabel(value, t), value })),
+              rules?.orgTag,
+              { back: true },
+              (value) => this.applyRule('ui.orgTag', value),
+            );
+      if (result === 'closed') {
+        return 'closed';
+      }
+    }
+  }
+
+  /** `updates.check`: cswap's own daily look at PyPI, which prints a hint in its terminal output. */
+  async toggleCswapUpdateHint(): Promise<void> {
+    const rules = await this.freshRules();
+    // A toggle needs the current value: never write one guessed from settings that did not load.
+    if (rules === undefined || (knowsSetting(rules, 'updates.check') && rules.updatesCheck === undefined)) {
+      void vscode.window.showWarningMessage(t('cswap settings could not be read; try again or check Cswap: Show Diagnostics.'));
+      return;
+    }
+    if (await this.hasSetting(rules, 'updates.check', t("Update hint in cswap's output"), '1.2')) {
+      await this.applyRule('updates.check', String(rules.updatesCheck === false));
+    }
+  }
+
+  /** Whether the installed cswap has this setting; offers the update when it does not. */
+  private async hasSetting(rules: AutoSwitchRules | undefined, key: AutoSwitchRuleKey, name: string, since: string): Promise<boolean> {
+    if (knowsSetting(rules, key)) {
+      return true;
+    }
+    await offerCswapUpdate(t('"{0}" needs cswap {1} or newer.', name, since));
+    return false;
+  }
+
+  /**
    * `autoswitch.model`: whether per-model weekly limits (e.g. Fable) count when cswap picks an
    * account. Used by manual "most headroom" / "next available" switches and by auto-switch alike.
    */
@@ -522,7 +722,7 @@ export class AutoSwitchController implements vscode.Disposable {
             : t('While VS Code is open, cswap checks usage every {0} seconds and switches the active Claude Code account when it reaches the limit.', seconds),
           // The first paragraph already gives the interval, and the consume-first strategy.
           t('Rules: {0}.', rulesSummary(rules, { interval: false, strategy: !consumeFirst })),
-          `${t('Running Claude Code sessions keep running and pick up the new account by themselves; no restart needed.')} ${t('You get a notification for every switch and can turn this off at any time.')}`,
+          `${sessionsAfterSwitchText(rules?.disableAccountDialog, t)} ${t('You get a notification for every switch and can turn this off at any time.')}`,
         ],
       },
       proceed,
@@ -596,6 +796,12 @@ export class AutoSwitchController implements vscode.Disposable {
         help: t('After this many failed usage checks in a row, auto-switch treats an account as unhealthy and skips it.'),
       },
       { key: 'autoswitch.strategy', label: t('Strategy'), value: strategyLabel(rules?.strategy), help: t('How the next account is chosen.') },
+      {
+        key: 'autoswitch.includeApiKeyAccounts',
+        label: t('API-key accounts'),
+        value: rules?.includeApiKeyAccounts === true ? t('Included') : t('Skipped'),
+        help: t('Whether automatic switches may land on accounts added with an API key, which are billed per token.'),
+      },
     ];
     const picked = await pickOne(
       entries.map((entry) => ({
@@ -615,6 +821,9 @@ export class AutoSwitchController implements vscode.Disposable {
     const key = picked.entry.key;
     if (key === 'autoswitch.strategy') {
       return (await this.chooseStrategy({ back: true })) === 'closed' ? 'closed' : 'again';
+    }
+    if (key === 'autoswitch.includeApiKeyAccounts') {
+      return (await this.chooseApiKeyAccounts({ back: true })) === 'closed' ? 'closed' : 'again';
     }
     const newValue = await askWithBack({
       title: picked.entry.label,
@@ -685,7 +894,7 @@ export class AutoSwitchController implements vscode.Disposable {
 
   private switchDeps() {
     const { refreshService, switchService, configuration, homeDir } = this.deps;
-    return { refreshService, switchService, configuration, homeDir };
+    return { refreshService, switchService, configuration, homeDir, sessionsCarryOn: () => this.service.getState().rules?.disableAccountDialog };
   }
 
   private blockedText(earliestResetAt: string | undefined): string {

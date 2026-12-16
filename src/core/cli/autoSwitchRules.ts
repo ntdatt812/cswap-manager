@@ -1,9 +1,9 @@
 import { ruleField, type AutoSwitchRules } from '../model/autoSwitch';
 
 /**
- * cswap settings the extension may change through `cswap config set/unset`, with the same
- * validation cswap 1.2.0 applies (`settings.SETTING_SPECS`, verified with live probes). Anything else
- * stays CLI-only: `autoswitch.includeApiKeyAccounts` on purpose (API keys bill per token).
+ * cswap settings the extension may change through `cswap config set/unset`: every key of cswap 1.7's
+ * `settings.SETTING_SPECS`, with the same validation cswap applies (verified with live probes). A key
+ * an older cswap does not list in `config --json list` is offered as needing an update instead.
  */
 export const AUTO_SWITCH_RULE_KEYS = [
   'autoswitch.threshold',
@@ -14,9 +14,15 @@ export const AUTO_SWITCH_RULE_KEYS = [
   'autoswitch.unhealthyTicks',
   'autoswitch.strategy',
   'autoswitch.model',
+  'autoswitch.includeApiKeyAccounts',
+  'claude.disableAccountDialog',
   'run.shareHistory',
   'usage.headerProbe',
   'usage.fableProbe',
+  'usage.requestLog',
+  'updates.check',
+  'ui.theme',
+  'ui.orgTag',
 ] as const;
 export type AutoSwitchRuleKey = (typeof AUTO_SWITCH_RULE_KEYS)[number];
 
@@ -33,14 +39,37 @@ export const INTERVAL_MAX_SECONDS = 3_600;
 export const HYSTERESIS_MAX_PCT = 50;
 export const UNHEALTHY_TICKS_RANGE = { min: 1, max: 100 } as const;
 
-type BooleanKey = 'run.shareHistory' | 'usage.headerProbe' | 'usage.fableProbe';
-type NumericKey = Exclude<AutoSwitchRuleKey, 'autoswitch.strategy' | 'autoswitch.model' | BooleanKey>;
+/** `ui.theme`: the colours of cswap's own terminal output; `auto` follows the terminal background. */
+export const CSWAP_THEMES = ['auto', 'dark', 'light'] as const;
+export type CswapTheme = (typeof CSWAP_THEMES)[number];
+/** `ui.orgTag`: the `[org]` tag beside accounts in cswap's output; `auto` only where accounts share an email. */
+export const ORG_TAG_MODES = ['auto', 'on', 'off'] as const;
+export type OrgTagMode = (typeof ORG_TAG_MODES)[number];
+
+export const BOOLEAN_RULE_KEYS = [
+  'autoswitch.includeApiKeyAccounts',
+  'claude.disableAccountDialog',
+  'run.shareHistory',
+  'usage.headerProbe',
+  'usage.fableProbe',
+  'usage.requestLog',
+  'updates.check',
+] as const;
+export type BooleanRuleKey = (typeof BOOLEAN_RULE_KEYS)[number];
+type ChoiceKey = 'autoswitch.strategy' | 'ui.theme' | 'ui.orgTag';
+type NumericKey = Exclude<AutoSwitchRuleKey, ChoiceKey | 'autoswitch.model' | BooleanRuleKey>;
 
 export type AutoSwitchRuleUpdate =
   | { readonly key: NumericKey; readonly value: number }
   | { readonly key: 'autoswitch.strategy'; readonly value: AutoSwitchStrategy }
+  | { readonly key: 'ui.theme'; readonly value: CswapTheme }
+  | { readonly key: 'ui.orgTag'; readonly value: OrgTagMode }
   | { readonly key: 'autoswitch.model'; readonly value: string }
-  | { readonly key: BooleanKey; readonly value: boolean };
+  | { readonly key: BooleanRuleKey; readonly value: boolean };
+
+function choice(text: string, choices: readonly string[]): RuleValidation {
+  return choices.includes(text) ? { ok: true, value: text } : { ok: false, range: choices.join(', ') };
+}
 
 /**
  * `autoswitch.model`: "all" or comma-separated per-model window names (e.g. "Fable"). cswap accepts
@@ -103,13 +132,16 @@ export function validateRuleInput(key: AutoSwitchRuleKey, input: string): RuleVa
         : { ok: false, range };
     }
     case 'autoswitch.strategy':
-      return (AUTO_SWITCH_STRATEGIES as readonly string[]).includes(text) ? { ok: true, value: text } : { ok: false, range: AUTO_SWITCH_STRATEGIES.join(', ') };
+      return choice(text, AUTO_SWITCH_STRATEGIES);
+    case 'ui.theme':
+      return choice(text, CSWAP_THEMES);
+    case 'ui.orgTag':
+      return choice(text, ORG_TAG_MODES);
     case 'autoswitch.model':
       return validateModels(text);
-    case 'run.shareHistory':
-    case 'usage.headerProbe':
-    case 'usage.fableProbe':
-      return text === 'true' || text === 'false' ? { ok: true, value: text } : { ok: false, range: 'true, false' };
+    default:
+      // Every other key is an on/off setting.
+      return choice(text, ['true', 'false']);
   }
 }
 
@@ -127,9 +159,11 @@ export function ruleUpdate(key: AutoSwitchRuleKey, value: string): AutoSwitchRul
     case 'autoswitch.hysteresisPct':
     case 'autoswitch.unhealthyTicks':
       return { key, value: Number(value) };
-    case 'run.shareHistory':
-    case 'usage.headerProbe':
-    case 'usage.fableProbe':
+    case 'ui.theme':
+      return { key, value: value as CswapTheme };
+    case 'ui.orgTag':
+      return { key, value: value as OrgTagMode };
+    default:
       return { key, value: value === 'true' };
   }
 }

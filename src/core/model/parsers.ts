@@ -221,6 +221,7 @@ function readAccountFields(reader: FieldReader, raw: Record<string, unknown>, pa
     usageError: reader.string(raw, 'usageError', path),
     usageRetryAt: reader.timestamp(raw, 'usageRetryAt', path),
     threshold: reader.number(raw, 'threshold', path),
+    usableAt: reader.timestamp(raw, 'usableAt', path),
   });
 }
 

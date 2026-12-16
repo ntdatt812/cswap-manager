@@ -167,9 +167,11 @@ describe('buildQuickSwitchItems', () => {
     }),
   );
   const items = buildQuickSwitchItems(smart, options());
-  const layout = items.map((item) => (item.separator ? `--${item.label}` : item.action?.kind === 'strategy' ? item.action.strategy : item.action?.kind === 'account' ? item.action.slot : '?'));
+  const layout = items.map((item) =>
+    item.separator ? `--${item.label}` : item.action?.kind === 'strategy' ? item.action.strategy : item.action?.kind === 'account' ? item.action.slot : item.action?.kind === 'signIn' ? `sign in ${item.action.slot}` : '?',
+  );
 
-  it('groups accounts by usefulness: strategies, current, headroom first, soonest reset first, then the rest', () => {
+  it('groups accounts by usefulness: strategies, current, headroom first, soonest reset first, those to sign in again, then the rest', () => {
     assert.deepEqual(layout, [
       '--Pick automatically',
       'best',
@@ -183,9 +185,11 @@ describe('buildQuickSwitchItems', () => {
       '--At limit',
       6,
       2,
+      // Switching to a login that cannot work would stop the running sessions: picking it signs in.
+      '--Needs signing in again',
+      'sign in 8',
       '--Disabled or unknown',
       7,
-      8,
     ]);
   });
 
@@ -201,7 +205,6 @@ describe('buildQuickSwitchItems', () => {
       5: 'pass-filled',
       6: 'error/critical',
       7: 'account',
-      8: 'circle-slash',
     });
     // Every tone that occurs has a coloured image shipped in media/picker.
     for (const item of items) {
@@ -234,10 +237,10 @@ describe('buildQuickSwitchItems', () => {
     const icon = (slot: number) => items.find((item) => item.action?.kind === 'account' && item.action.slot === slot)?.iconId;
     assert.equal(icon(1), 'warning');
     assert.equal(icon(2), 'error');
-    assert.equal(icon(8), 'circle-slash');
     assert.equal(items.some((item) => item.description?.includes('active') || item.detail?.includes('· active')), false);
-    const eight = items.find((item) => item.action?.kind === 'account' && item.action.slot === 8);
+    const eight = items.find((item) => item.action?.kind === 'signIn' && item.action.slot === 8);
     assert.match(eight?.label ?? '', /^8 · re-login required · /);
+    assert.equal(eight?.iconId, 'sign-in');
   });
 
   it('uses shorter bars when an account has several windows', () => {

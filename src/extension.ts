@@ -14,7 +14,7 @@ import { AutoSwitchController } from './vscode/autoSwitchController';
 import { registerCommands } from './vscode/commands';
 import { useThemedDialogsOnce } from './vscode/dialogStyle';
 import { SignInRunner } from './vscode/signIn';
-import { supportsSignIn, type CliVersion } from './core/cli/version';
+import type { CswapVersionProvider } from './core/cli/version';
 import { CONFIG_SECTION, ExtensionConfiguration } from './vscode/configuration';
 import { DashboardController } from './vscode/dashboardPanel';
 import { configureLocalization } from './vscode/l10n';
@@ -29,7 +29,7 @@ import { UsageHistoryStore } from './vscode/usageHistoryStore';
 import { AccountAdder } from './vscode/addAccountFlow';
 import { watchNotifications } from './vscode/notifications';
 import { ProjectAccounts } from './vscode/projectAccounts';
-import { onDidShowPicker } from './vscode/quickPick';
+import { keepPickersOpenOnFocusLoss, onDidShowPicker, type ShownPicker } from './vscode/quickPick';
 import { StatusBarController } from './vscode/statusBarController';
 
 /** Exposed only when running under the extension test harness. */
@@ -44,7 +44,7 @@ export interface TestApi {
   readonly crossWindow: CrossWindowSync;
   readonly usageHistory: UsageHistoryStore;
   /** The title of each picker the extension shows, as it is shown. */
-  readonly onDidShowPicker: vscode.Event<string>;
+  readonly onDidShowPicker: vscode.Event<ShownPicker>;
 }
 
 export function activate(context: vscode.ExtensionContext): TestApi | undefined {
@@ -122,23 +122,29 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     automatic: () => context.extensionMode !== vscode.ExtensionMode.Test && configuration.autoUpdateCswap(),
   });
   const projectAccounts = new ProjectAccounts({ cli, resolver, refreshService, gate, logger, homeDir });
-  // Known after an update check; read again when that one is too old for a sign-in, since cswap may
-  // have been upgraded outside the extension since.
-  const cswapVersion = async (): Promise<CliVersion | undefined> => {
+  const cswapVersion: CswapVersionProvider = async (enough) => {
     const known = updateCheck.getState().current;
-    if (supportsSignIn(known)) {
+    if (enough(known)) {
       return known;
     }
     const read = await cli.version();
     return read.ok ? read.value : known;
   };
-  const signIn = new SignInRunner({ resolver, refreshService, cswapVersion, homeDir });
+  const signIn = new SignInRunner({ resolver, refreshService, cswapVersion, homeDir, memento: context.globalState });
   const accountAdder = new AccountAdder({ refreshService, managementService, gate, homeDir, signIn });
-  const notifications = watchNotifications(context, refreshService, configuration, signIn);
+  // The extension test host runs on the machine's real accounts: their notices (a login that has
+  // expired, say) would land in the tests' stubs, so they stay off there.
+  const testHost = context.extensionMode === vscode.ExtensionMode.Test;
+  const notifications = testHost ? new vscode.Disposable(() => undefined) : watchNotifications(context, refreshService, configuration, signIn);
+  if (testHost) {
+    keepPickersOpenOnFocusLoss();
+  }
   const cswapInstaller = new CswapInstaller({ resolver, environment: resolverEnvironment, refreshService, logger });
   const usageHistory = new UsageHistoryStore(context.globalStorageUri, refreshService, logger, () => configuration.usageHistory());
   // Out of the way of start-up: one check shortly after activation, then at most daily.
-  const updateTimer = setTimeout(() => void updateCheck.check(), 30_000);
+  // Not in the extension test host: its tests build their own update checks, and a real offer
+  // popping up 30 s in would take the focus from a picker a test is driving.
+  const updateTimer = context.extensionMode === vscode.ExtensionMode.Test ? undefined : setTimeout(() => void updateCheck.check(), 30_000);
   // The test host keeps VS Code's own dialog style; tests call this with a stand-in state.
   if (context.extensionMode !== vscode.ExtensionMode.Test) {
     void useThemedDialogsOnce(context.globalState);
@@ -156,6 +162,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     homeDir,
     describeError: describeCliError,
     usageHistory,
+    cli,
+    cswapVersion,
   });
 
   context.subscriptions.push(

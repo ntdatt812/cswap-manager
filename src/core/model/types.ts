@@ -80,6 +80,8 @@ export interface AccountFields {
   readonly usageRetryAt?: string;
   /** Per-account switch-away threshold (percent) set with `cswap threshold`. */
   readonly threshold?: number;
+  /** cswap 1.6: when an account at its limit can serve requests again (the last full window's reset). */
+  readonly usableAt?: string;
 }
 
 /** An account managed by cswap. `slot` (the CLI's `number`) is the identity used for ordering. */

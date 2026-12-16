@@ -181,7 +181,7 @@ h4 {
   white-space: nowrap;
 }
 
-.button:hover:not(:disabled) {
+.button:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--vscode-button-hoverBackground);
 }
 
@@ -190,7 +190,7 @@ h4 {
   background: var(--vscode-button-secondaryBackground);
 }
 
-.button.secondary:hover:not(:disabled) {
+.button.secondary:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--vscode-button-secondaryHoverBackground);
 }
 
@@ -200,7 +200,7 @@ h4 {
   border-color: var(--border);
 }
 
-.button.ghost:hover:not(:disabled) {
+.button.ghost:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
 }
 
@@ -215,7 +215,8 @@ h4 {
   font-weight: 600;
 }
 
-.button:disabled {
+.button:disabled,
+.button[aria-disabled='true'] {
   opacity: 0.5;
   cursor: default;
 }
@@ -1077,6 +1078,94 @@ button.timeline-row:focus-visible {
 
 .placeholder {
   margin: 0;
+}
+
+/* ---- Token counts (cswap tokens) ---- */
+
+.tokens-panel h2 {
+  margin: 0;
+}
+
+.token-controls,
+.segmented {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.segmented {
+  gap: 4px;
+}
+
+.tokens-panel > p {
+  margin: 6px 0;
+}
+
+table.tokens {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+table.tokens th,
+table.tokens td {
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+table.tokens th {
+  color: var(--muted);
+  font-size: 0.85em;
+  font-weight: 600;
+  vertical-align: bottom;
+  /* A long heading wraps instead of widening a column of short numbers. */
+  white-space: normal;
+}
+
+table.tokens .text {
+  text-align: left;
+}
+
+table.tokens .num {
+  text-align: right;
+}
+
+table.tokens td.text {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+table.tokens .slot-badge {
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+table.tokens .slot-badge.spacer {
+  visibility: hidden;
+}
+
+table.tokens tbody tr:last-child td {
+  border-bottom: none;
+}
+
+table.tokens tr.total td {
+  font-weight: 600;
+}
+
+.tokens-panel .fold {
+  margin-top: 8px;
+}
+
+.tokens-panel > .token-status:empty {
+  margin: 0;
+}
+
+.token-note {
+  margin: 6px 0 0;
+  font-size: 0.9em;
 }
 
 /* Tone accents come last so they override the neutral borders of insights, notes and messages. */

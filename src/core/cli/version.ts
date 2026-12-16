@@ -15,7 +15,7 @@ export interface CompatibilityAssessment {
 
 /**
  * CLI release lines verified against this extension (source review + live probes, see
- * docs/CLI-CONTRACT.md): 1.1.x was the development baseline, 1.2.0 to 1.5.0 were re-verified.
+ * docs/CLI-CONTRACT.md): 1.1.x was the development baseline, 1.2.0 to 1.7.0 were re-verified.
  */
 export const TESTED_CLI_LINES: ReadonlyArray<{ readonly major: number; readonly minor: number }> = [
   { major: 1, minor: 1 },
@@ -23,6 +23,8 @@ export const TESTED_CLI_LINES: ReadonlyArray<{ readonly major: number; readonly 
   { major: 1, minor: 3 },
   { major: 1, minor: 4 },
   { major: 1, minor: 5 },
+  { major: 1, minor: 6 },
+  { major: 1, minor: 7 },
 ];
 
 /** Parses the output of `cswap --version` (observed: `cswap 1.1.0`). */
@@ -64,6 +66,18 @@ export function supportsSignIn(version: CliVersion | undefined): boolean {
  */
 export function supportsDesktopAndRemoteControl(version: CliVersion | undefined): boolean {
   return atLeast(version, 1, 5);
+}
+
+/** `cswap tokens` (token counts per account and prompt) and `list`'s `usableAt` came in 1.6. */
+/**
+ * The installed cswap's version. `enough` is what the caller needs: a version known from an earlier
+ * read is used only when it is enough, else cswap is asked again, since it may have been upgraded
+ * outside the extension since.
+ */
+export type CswapVersionProvider = (enough: (version: CliVersion | undefined) => boolean) => Promise<CliVersion | undefined>;
+
+export function supportsTokenCounts(version: CliVersion | undefined): boolean {
+  return atLeast(version, 1, 6);
 }
 
 function atLeast(version: CliVersion | undefined, major: number, minor: number): boolean {

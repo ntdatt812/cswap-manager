@@ -1,5 +1,6 @@
 import type { AutoSwitchStrategy } from '../cli/autoSwitchRules';
 import { upgradeTested, type CliVersion } from '../cli/version';
+import { knowsSetting, type AutoSwitchRules } from '../model/autoSwitch';
 import type { AutoSwitchMode } from '../service/autoSwitchService';
 import type { Translate } from './accountTree';
 import { capitalized, formatPercent, usageBar, type BarStyle, type SortOrder, type UsageThresholds } from './format';
@@ -22,6 +23,7 @@ export const SETTING_KEYS = [
   'confirmSwitch',
   'projectAccount',
   'shareHistory',
+  'accountDialog',
   'refresh',
   'autoSwitch',
   'autoStrategy',
@@ -32,8 +34,10 @@ export const SETTING_KEYS = [
   'thresholds',
   'sortOrder',
   'tokenUsage',
+  'requestLog',
   'cliPath',
   'cswapVersion',
+  'cswapTerminal',
   'timeout',
   'transfer',
   'dialogStyle',
@@ -97,6 +101,12 @@ export interface QuickSettingsValues {
   readonly shareHistory: boolean | undefined;
   /** cswap's `usage.headerProbe` / `usage.fableProbe`; undefined while not loaded. */
   readonly tokenUsage: TokenUsageLevel | undefined;
+  /** cswap's `claude.disableAccountDialog` (1.6): undefined while not loaded, null when the installed cswap lacks it. */
+  readonly accountDialog?: CswapSettingValue<boolean>;
+  /** cswap's `usage.requestLog` (1.3); same convention. */
+  readonly requestLog?: CswapSettingValue<boolean>;
+  /** cswap's `ui.theme` and `ui.orgTag`; undefined while not loaded. */
+  readonly terminalLook?: { readonly theme?: string; readonly orgTag?: string };
   /** Which limits the accounts report, for labels that name them; nothing known when absent. */
   readonly limits?: LimitProfile;
   /** Parts the status bar item shows; empty when it is hidden. */
@@ -154,6 +164,61 @@ export const TIMEOUT_CHOICES_SECONDS: readonly number[] = [15, 30, 60, 120, 300]
 /** The offered time limits, plus the current one when it was set to something else by hand. */
 export function timeoutChoices(currentSeconds: number): number[] {
   return [...new Set([...TIMEOUT_CHOICES_SECONDS, Math.round(currentSeconds)])].sort((a, b) => a - b);
+}
+
+/** A cswap setting as a row shows it: undefined while not loaded, null when the installed cswap lacks it. */
+export type CswapSettingValue<T> = T | null | undefined;
+
+export function cswapSettingValue<T>(rules: Pick<AutoSwitchRules, 'known'> | undefined, key: string, value: T): CswapSettingValue<T> {
+  if (rules === undefined) {
+    return undefined;
+  }
+  return knowsSetting(rules, key) ? value : null;
+}
+
+function settingText<T>(value: CswapSettingValue<T>, since: string, t: Translate, text: (value: T) => string): string {
+  if (value === undefined) {
+    return t('rules not loaded');
+  }
+  return value === null ? t('needs cswap {0}', since) : text(value);
+}
+
+/** `claude.disableAccountDialog`: what open sessions do after a switch. */
+export function accountDialogLabel(carryOn: CswapSettingValue<boolean>, t: Translate): string {
+  return settingText(carryOn, '1.6', t, (on) => (on ? t('Carry on') : t('Ask first')));
+}
+
+/** What a switch does to open Claude Code sessions, by `claude.disableAccountDialog`. */
+export function sessionsAfterSwitchText(carryOn: boolean | undefined, t: Translate): string {
+  return carryOn === true
+    ? t('Open Claude Code sessions carry on with the new account.')
+    : t('Open Claude Code sessions may stop and ask whether to go on with the new account, and one working in the background may be ended; "Open sessions after a switch" in Cswap Settings lets them carry on.');
+}
+
+export function cswapThemeLabel(theme: string | undefined, t: Translate): string {
+  switch (theme) {
+    case 'dark':
+      return t('Dark');
+    case 'light':
+      return t('Light');
+    case 'auto':
+      return t('Follow the terminal');
+    default:
+      return t('rules not loaded');
+  }
+}
+
+export function orgTagLabel(mode: string | undefined, t: Translate): string {
+  switch (mode) {
+    case 'auto':
+      return t('Where emails repeat');
+    case 'on':
+      return t('Always');
+    case 'off':
+      return t('Never');
+    default:
+      return t('rules not loaded');
+  }
 }
 
 export type QuickSettingsRow =
@@ -225,6 +290,8 @@ export function sortOrderLabel(order: SortOrder, t: Translate): string {
       return t('Most remaining quota first');
     case 'soonestReset':
       return t('Soonest reset first');
+    case 'usableFirst':
+      return t('Usable now first, then soonest usable');
   }
 }
 
@@ -431,6 +498,7 @@ function mainRows(values: QuickSettingsValues, t: Translate): QuickSettingsRow[]
       label: t('Chat history across accounts'),
       value: values.shareHistory === undefined ? t('rules not loaded') : values.shareHistory ? t('Shared') : t('Separate per account'),
     },
+    { key: 'accountDialog', iconId: 'debug-continue', label: t('Open sessions after a switch'), value: accountDialogLabel(values.accountDialog, t) },
     { separator: true, label: t('Auto-switch') },
     { key: 'autoSwitch', iconId: 'sync', label: t('Auto-switch'), value: values.autoSwitchMode === 'switch' ? t('On') : autoSwitchModeLabel(values.autoSwitchMode, t) },
     // How it switches matters only while it runs; turned off, the list stays short.
@@ -464,6 +532,7 @@ function advancedRows(values: QuickSettingsValues, t: Translate): QuickSettingsR
     { key: 'notifications', iconId: 'bell', label: t('Notifications…'), value: notificationsSummary(values.notifications, t) },
     { key: 'refresh', iconId: 'history', label: t('Auto refresh'), value: refreshLabel(values.refreshSeconds, t) },
     { key: 'tokenUsage', iconId: 'key', label: t('Usage of token accounts'), value: tokenUsageLabel(values.tokenUsage, t, values.limits) },
+    { key: 'requestLog', iconId: 'output', label: t('Usage request log'), value: settingText(values.requestLog, '1.3', t, (on) => (on ? t('On') : t('Off'))) },
     { separator: true, label: t('cswap') },
     { key: 'cliPath', iconId: 'terminal', label: t('cswap path'), value: values.cliPath === '' ? t('auto-detect') : values.cliPath },
     {
@@ -471,6 +540,15 @@ function advancedRows(values: QuickSettingsValues, t: Translate): QuickSettingsR
       iconId: 'cloud-download',
       label: t('cswap version'),
       value: [cswapVersionText(values.cswapVersion, values.cswapLatest, t), cswapUpdatesLabel(values.cswapUpdates, t)].filter((part) => part !== undefined).join(' · '),
+    },
+    {
+      key: 'cswapTerminal',
+      iconId: 'terminal-cmd',
+      label: t('cswap in the terminal'),
+      value:
+        values.terminalLook === undefined
+          ? t('rules not loaded')
+          : t('{0} · [org] tag: {1}', cswapThemeLabel(values.terminalLook.theme, t), orgTagLabel(values.terminalLook.orgTag, t)),
     },
     { key: 'timeout', iconId: 'watch', label: t('Command time limit'), value: t('{0} s', values.timeoutSeconds) },
     { separator: true, label: t('Other') },

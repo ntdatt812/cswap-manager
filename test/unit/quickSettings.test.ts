@@ -65,8 +65,8 @@ describe('quick settings rows', () => {
       settings.map((row) => row.key).sort(),
       [...SETTING_KEYS].sort(),
     );
-    // The main page fits without scrolling.
-    assert.ok(main.filter((row) => row.separator !== true).length <= 13);
+    // The main page fits without scrolling in a window of ordinary height.
+    assert.ok(main.filter((row) => row.separator !== true).length <= 14);
     const value = (key: string) => settings.find((row) => row.key === key)?.value;
     assert.equal(value('language'), 'Tiếng Việt');
     assert.equal(value('confirmSwitch'), 'Off');
@@ -97,6 +97,7 @@ describe('quick settings rows', () => {
       'confirmSwitch',
       'projectAccount',
       'shareHistory',
+      'accountDialog',
       '— Auto-switch',
       'autoSwitch',
       'autoStrategy',
@@ -116,15 +117,29 @@ describe('quick settings rows', () => {
       'notifications',
       'refresh',
       'tokenUsage',
+      'requestLog',
       '— cswap',
       'cliPath',
       'cswapVersion',
+      'cswapTerminal',
       'timeout',
       '— Other',
       'transfer',
       'dialogStyle',
       'allSettings',
     ]);
+  });
+
+  it('shows the cswap settings added since 1.2, and which cswap a missing one needs', () => {
+    const value = (overrides: Partial<QuickSettingsValues>, key: string) =>
+      [...buildQuickSettingsRows({ ...values, ...overrides }, t, 'main'), ...buildQuickSettingsRows({ ...values, ...overrides }, t, 'advanced')]
+        .flatMap((row) => (row.separator !== true && row.key === key ? [row.value] : []))[0];
+    assert.equal(value({}, 'accountDialog'), 'rules not loaded');
+    assert.equal(value({ accountDialog: true }, 'accountDialog'), 'Carry on');
+    assert.equal(value({ accountDialog: null }, 'accountDialog'), 'needs cswap 1.6');
+    assert.equal(value({ requestLog: false }, 'requestLog'), 'Off');
+    assert.equal(value({ requestLog: null }, 'requestLog'), 'needs cswap 1.3');
+    assert.equal(value({ terminalLook: { theme: 'auto', orgTag: 'off' } }, 'cswapTerminal'), 'Follow the terminal · [org] tag: Never');
   });
 
   it('lists how auto-switch works only while it runs', () => {
@@ -155,7 +170,8 @@ describe('quick settings rows', () => {
     assert.equal(row({ cswapVersion: v('1.2.0'), cswapLatest: v('1.3.0') }), '1.2.0 · 1.3.0 available · updates automatically', '1.3 was verified');
     assert.equal(row({ cswapVersion: v('1.2.0'), cswapLatest: v('1.4.0') }), '1.2.0 · 1.4.0 available · updates automatically', '1.4 was verified');
     assert.equal(row({ cswapVersion: v('1.2.0'), cswapLatest: v('1.5.0') }), '1.2.0 · 1.5.0 available · updates automatically', '1.5 was verified');
-    assert.equal(row({ cswapVersion: v('1.2.0'), cswapLatest: v('1.6.0') }), '1.2.0 · 1.6.0 available (not tested yet) · updates automatically');
+    assert.equal(row({ cswapVersion: v('1.2.0'), cswapLatest: v('1.7.0') }), '1.2.0 · 1.7.0 available · updates automatically', '1.7 was verified');
+    assert.equal(row({ cswapVersion: v('1.2.0'), cswapLatest: v('1.8.0') }), '1.2.0 · 1.8.0 available (not tested yet) · updates automatically');
     assert.equal(cswapVersionText(v('1.3.0'), v('1.3.1'), t), '1.3.0 · 1.3.1 available', 'a patch of the line in use is not marked');
     assert.equal(row({ cswapVersion: v('1.2.0'), cswapUpdates: { daily: true, automatic: false } }), '1.2.0 · asks before updating');
     assert.equal(row({ cswapVersion: v('1.2.0'), cswapUpdates: { daily: false, automatic: true } }), '1.2.0 · not checked daily');

@@ -1,7 +1,7 @@
 import { ACCOUNT_ACTION_IDS, type AccountAction, type AccountActionId, type ManageRow } from '../../shared/dashboardProtocol';
 import type { Account } from '../model/types';
 import type { Translate } from './accountTree';
-import { formatPercent } from './format';
+import { epochOf, formatPercent } from './format';
 
 /** Actions that make sense for the account's current state (e.g. "Clear switch threshold" only when set). */
 export function availableActions(account: Account): AccountActionId[] {
@@ -93,6 +93,20 @@ export function accountContextValue(account: Account, active: boolean): string {
     account.threshold !== undefined ? 'threshold' : 'nothreshold',
     canSignInAgain(account) ? 'login' : 'nologin',
   ].join(':');
+}
+
+/**
+ * Whether switching to the account would hand Claude Code a login that cannot work: the stored login
+ * has expired, or cswap marks it as needing a new sign-in or holds no login for it. cswap switches
+ * anyway, and the running Claude Code sessions take the new login at once, so they would fail and
+ * stop; such an account is offered for signing in again instead.
+ */
+export function needsSignIn(account: Account, now: number): boolean {
+  if (account.usageStatus === 'relogin_required' || account.usageStatus === 'no_credentials') {
+    return true;
+  }
+  const expiresAt = epochOf(account.loginExpiresAt);
+  return expiresAt !== undefined && expiresAt <= now;
 }
 
 /** The address cswap gives an account added from a token that names no account of its own. */
