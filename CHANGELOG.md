@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.18.0 — 2026-12-22
 - **Accounts that need signing in again no longer go unnoticed.** Before, an expired login was announced once and then forgotten.
   - A reminder **every day** until the account is signed in again, one message for all such accounts.
   - An item on the status bar (`2 need sign-in`) for as long as there are any.
