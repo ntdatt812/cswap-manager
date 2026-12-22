@@ -13,9 +13,11 @@ import {
   isStatusBarColors,
   isStatusBarMode,
   isStatusBarPart,
+  STATUS_BAR_EXTRAS,
   statusBarParts,
   type StatusBarButton,
   type StatusBarColors,
+  type StatusBarExtra,
   type StatusBarMode,
   type StatusBarPart,
 } from '../core/presentation/statusBar';
@@ -97,7 +99,7 @@ export class ExtensionConfiguration {
     return Array.isArray(value) ? value.filter(isStatusBarPart) : [...DEFAULT_STATUS_BAR_PARTS];
   }
 
-  /** What the status bar item shows right now; empty when it is hidden. */
+  /** The parts the status bar item shows right now; empty when it is hidden. */
   statusBarParts(): StatusBarPart[] {
     return statusBarParts(this.statusBarMode(), this.customStatusBarParts());
   }
@@ -113,14 +115,14 @@ export class ExtensionConfiguration {
     return this.config.get<boolean>('display.pickerColors', true) !== false;
   }
 
-  /** The countdown to the next automatic refresh at the end of the status bar item (on by default). */
-  statusBarCountdown(): boolean {
-    return this.config.get<boolean>('statusBar.countdown', true) !== false;
+  /** The extras that are on (all are by default), also while `statusBar.mode: hidden` hides them. */
+  statusBarExtras(): StatusBarExtra[] {
+    return STATUS_BAR_EXTRAS.filter((extra) => this.config.get<boolean>(STATUS_BAR_EXTRA_SETTINGS[extra], true) !== false);
   }
 
-  /** How many accounts can be used now, on the status bar item (on by default). */
-  statusBarUsableAccounts(): boolean {
-    return this.config.get<boolean>('statusBar.usableAccounts', true) !== false;
+  /** Whether nothing of the account is on the status bar. */
+  statusBarHidden(): boolean {
+    return this.statusBarMode() === 'hidden' || (this.statusBarParts().length === 0 && this.statusBarExtras().length === 0);
   }
 
   statusBarColors(): StatusBarColors {
@@ -273,6 +275,7 @@ export const USER_SETTING_KEYS = [
   'statusBar.colors',
   'statusBar.countdown',
   'statusBar.usableAccounts',
+  'statusBar.needSignIn',
   'statusBar.buttons',
   'display.warningThreshold',
   'display.criticalThreshold',
@@ -286,3 +289,9 @@ export const USER_SETTING_KEYS = [
   'autoUpdateCswap',
 ] as const;
 export type UserSettingKey = (typeof USER_SETTING_KEYS)[number];
+
+export const STATUS_BAR_EXTRA_SETTINGS = {
+  usable: 'statusBar.usableAccounts',
+  countdown: 'statusBar.countdown',
+  signIn: 'statusBar.needSignIn',
+} as const satisfies Record<StatusBarExtra, UserSettingKey>;

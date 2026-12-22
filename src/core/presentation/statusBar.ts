@@ -39,6 +39,19 @@ export function isStatusBarPart(value: unknown): value is StatusBarPart {
   return typeof value === 'string' && (STATUS_BAR_PARTS as readonly string[]).includes(value);
 }
 
+/**
+ * What else can be on the status bar, in display order. Each has a setting of its own, so a ready-made
+ * look or an older choice of parts keeps it: how many accounts can be used now and the countdown at the
+ * end of the account item, and the item for accounts that need signing in again.
+ */
+export const STATUS_BAR_EXTRAS = ['usable', 'countdown', 'signIn'] as const;
+export type StatusBarExtra = (typeof STATUS_BAR_EXTRAS)[number];
+
+/** Whether the account item has something to show; `signIn` is an item of its own. */
+function showsAccountItem(parts: readonly StatusBarPart[], extras: readonly StatusBarExtra[]): boolean {
+  return parts.length > 0 || extras.includes('usable') || extras.includes('countdown');
+}
+
 const PRESET_PARTS: Record<Exclude<StatusBarMode, 'custom' | 'hidden'>, readonly StatusBarPart[]> = {
   slotUsage: ['icon', 'slot', 'usage'],
   slot: ['icon', 'slot'],
@@ -84,15 +97,14 @@ export interface StatusBarModel {
 }
 
 export interface StatusBarOptions extends PresentationOptions {
-  /** What the item shows ({@link statusBarParts}); nothing hides it. */
+  /** What the item shows ({@link statusBarParts}); without any part or extra of its own it is hidden. */
   readonly parts: readonly StatusBarPart[];
+  readonly extras?: readonly StatusBarExtra[];
   readonly freshness: FreshnessAssessment;
   readonly switching: boolean;
   readonly describeError: (error: CliError) => string;
   /** When the next automatic refresh is due: the item then ends with a countdown (`0:42`). */
   readonly nextRefreshAt?: number;
-  /** Says how many accounts can be used now (`1/5 usable`). */
-  readonly showUsable?: boolean;
   /** A short clock time ("15:00", "Wed 15:00"). */
   readonly formatClock?: (epoch: number) => string;
 }
@@ -176,7 +188,8 @@ function tooltipFor(account: Account | undefined, state: AccountsState, options:
 
 /** Returns undefined when the status bar item should be hidden. */
 export function buildStatusBarModel(state: AccountsState, options: StatusBarOptions): StatusBarModel | undefined {
-  if (options.parts.length === 0) {
+  const extras = options.extras ?? [];
+  if (!showsAccountItem(options.parts, extras)) {
     return undefined;
   }
   const { t } = options;
@@ -226,7 +239,7 @@ export function buildStatusBarModel(state: AccountsState, options: StatusBarOpti
   if (has('reset') && reset !== undefined && reset > options.now) {
     segments.push(`↻ ${compactDuration(reset - options.now)}`);
   }
-  const usable = options.showUsable === true ? usableAccountsText(snapshot, options) : undefined;
+  const usable = extras.includes('usable') ? usableAccountsText(snapshot, options) : undefined;
   if (usable !== undefined) {
     segments.push(usable);
   }

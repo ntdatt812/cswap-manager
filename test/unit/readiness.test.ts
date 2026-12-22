@@ -136,18 +136,25 @@ describe('usable accounts on the status bar', () => {
     );
 
   it('stands before the countdown, is read out, and can be turned off', () => {
-    const model = statusBar({ showUsable: true, nextRefreshAt: NOW + 42_000 });
+    const model = statusBar({ extras: ['usable'], nextRefreshAt: NOW + 42_000 });
     assert.equal(model?.text, '$(account) #4 · 7d 45% · 1/5 usable, #3 at 08:00 · 0:42');
     assert.match(model.accessibilityLabel, /7d 45%\. 1\/5 usable, #3 at 08:00$/);
     assert.equal(statusBar()?.text, '$(account) #4 · 7d 45%');
     assert.ok(statusBar()?.tooltip.rows.some((row) => row.label === 'Usable now' && row.value === '1 of 5'), 'the tooltip always has it');
   });
 
+  it('can be all the item shows; the sign-in item alone does not bring the account item with it', () => {
+    assert.equal(statusBar({ parts: [], extras: ['usable'] })?.text, '1/5 usable, #3 at 08:00');
+    assert.equal(statusBar({ parts: [], extras: ['countdown'], nextRefreshAt: NOW + 42_000 })?.text, '#4 · 0:42', 'a countdown needs something to stand after');
+    assert.equal(statusBar({ parts: [], extras: ['signIn'] }), undefined);
+    assert.equal(statusBar({ parts: [] }), undefined);
+  });
+
   it('counts an account whose limit has reset since the last reading', () => {
     const reset = [...REAL_DAY.slice(0, 2), account(3, 100, { usage: { windows: [{ key: 'sevenDay', pct: 100, resetsAt: at(-HOUR) }], scoped: [] } }), ...REAL_DAY.slice(3)];
     const after = buildStatusBarModel(
       { refreshing: false, snapshot: snapshot(reset), lastSuccessAt: NOW },
-      { ...options, parts: DEFAULT_STATUS_BAR_PARTS, freshness: { freshness: 'fresh' }, switching: false, describeError: (error) => error.kind, showUsable: true },
+      { ...options, parts: DEFAULT_STATUS_BAR_PARTS, freshness: { freshness: 'fresh' }, switching: false, describeError: (error) => error.kind, extras: ['usable'] },
     );
     assert.match(after?.text ?? '', /2\/5 usable$/);
   });

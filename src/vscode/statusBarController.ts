@@ -6,10 +6,11 @@ import {
   STATUS_BAR_BUTTONS,
   type StatusBarButton,
   type StatusBarColors,
+  type StatusBarExtra,
   type StatusBarModel,
   type StatusBarPart,
 } from '../core/presentation/statusBar';
-import { signInItem } from '../core/presentation/readiness';
+import { signInItem, type SignInItemModel } from '../core/presentation/readiness';
 import { assessFreshness, type RefreshService } from '../core/service/refreshService';
 import type { SwitchService } from '../core/service/switchService';
 import { countdownText } from '../shared/countdown';
@@ -32,6 +33,7 @@ export interface StatusBarDependencies {
 /** Unsaved status bar settings shown while a settings picker is open. */
 export interface StatusBarPreview {
   readonly parts?: readonly StatusBarPart[];
+  readonly extras?: readonly StatusBarExtra[];
   readonly barStyle?: BarStyle;
   readonly colors?: StatusBarColors;
   readonly buttons?: readonly StatusBarButton[];
@@ -39,6 +41,7 @@ export interface StatusBarPreview {
 
 interface Look {
   readonly parts: readonly StatusBarPart[];
+  readonly extras: readonly StatusBarExtra[];
   readonly barStyle: BarStyle;
   readonly colors: StatusBarColors;
   readonly buttons: readonly StatusBarButton[];
@@ -74,7 +77,7 @@ export const STATUS_BAR_ENTRY_NAME = 'Cswap Manager';
 
 /**
  * The active-account status bar item (click: quick switch), the optional buttons right next to it,
- * and while accounts need signing in again, the item that does it.
+ * and while accounts need signing in again, the item that does it. Each can be hidden without the other.
  */
 export class StatusBarController implements vscode.Disposable {
   private readonly item: vscode.StatusBarItem;
@@ -136,21 +139,28 @@ export class StatusBarController implements vscode.Disposable {
 
   /** The item text these parts would produce with the current data (for picker samples). */
   sampleText(parts: readonly StatusBarPart[], barStyle?: BarStyle): string | undefined {
-    return this.model({ ...this.look(), parts, ...(barStyle === undefined ? {} : { barStyle }) })?.text;
+    return this.model({ ...this.look(), parts, extras: this.deps.configuration.statusBarExtras(), ...(barStyle === undefined ? {} : { barStyle }) })?.text;
   }
 
   /** For extension-host tests: what is on the status bar right now. */
   currentState(): { readonly text: string | undefined; readonly buttons: StatusBarButton[]; readonly signIn: string | undefined } {
     const look = this.look();
     const text = this.model(look)?.text;
-    return { text, buttons: text === undefined ? [] : [...look.buttons], signIn: text === undefined ? undefined : signInItem(this.deps.signInReminders.accounts(), t)?.text };
+    return { text, buttons: text === undefined ? [] : [...look.buttons], signIn: this.signInModel(look)?.text };
+  }
+
+  private signInModel(look: Look): SignInItemModel | undefined {
+    return look.extras.includes('signIn') ? signInItem(this.deps.signInReminders.accounts(), t) : undefined;
   }
 
   private look(): Look {
     const { configuration } = this.deps;
     const preview = this.previewing ?? {};
+    // A look tried out while everything is hidden shows as it will once chosen, with the extras that are on.
+    const hidden = preview.parts === undefined && configuration.statusBarHidden();
     return {
       parts: preview.parts ?? configuration.statusBarParts(),
+      extras: preview.extras ?? (hidden ? [] : configuration.statusBarExtras()),
       barStyle: preview.barStyle ?? configuration.barStyle(),
       colors: preview.colors ?? configuration.statusBarColors(),
       buttons: preview.buttons ?? configuration.statusBarButtons(),
@@ -161,15 +171,15 @@ export class StatusBarController implements vscode.Disposable {
     const { refreshService, switchService, configuration } = this.deps;
     const state = refreshService.getState();
     const options = presentationOptions(configuration);
-    const nextRefreshAt = configuration.statusBarCountdown() ? this.deps.autoRefresh.nextRefreshAt() : undefined;
+    const nextRefreshAt = look.extras.includes('countdown') ? this.deps.autoRefresh.nextRefreshAt() : undefined;
     return buildStatusBarModel(state, {
       ...options,
       parts: look.parts,
+      extras: look.extras,
       barStyle: look.barStyle,
       freshness: assessFreshness(state, options.now, configuration.staleAfterMs()),
       switching: switchService.isSwitching(),
       describeError: describeCliError,
-      showUsable: configuration.statusBarUsableAccounts(),
       formatClock: (epoch) => formatClock(epoch, options.now),
       ...(nextRefreshAt === undefined ? {} : { nextRefreshAt }),
     });
@@ -188,7 +198,7 @@ export class StatusBarController implements vscode.Disposable {
 
   private render(): void {
     const look = this.look();
-    const shown = look.parts.length > 0;
+    const shown = look.parts.length > 0 || look.extras.length > 0;
     // Before building the model: this can move the schedule, which renders again, and must not leave an older model behind.
     this.deps.autoRefresh.setConsumer('statusBar', shown);
     this.clock.setRunning(shown);
@@ -207,7 +217,7 @@ export class StatusBarController implements vscode.Disposable {
       }
     }
 
-    const signIn = model === undefined ? undefined : signInItem(this.deps.signInReminders.accounts(), t);
+    const signIn = this.signInModel(look);
     if (signIn === undefined) {
       this.signIn.hide();
     } else {

@@ -44,12 +44,15 @@ import {
   DEFAULT_STATUS_BAR_PARTS,
   STATUS_BAR_BUTTONS,
   STATUS_BAR_COLORS,
+  STATUS_BAR_EXTRAS,
   STATUS_BAR_PARTS,
+  isStatusBarPart,
   type StatusBarButton,
+  type StatusBarExtra,
   type StatusBarPart,
 } from '../core/presentation/statusBar';
 import type { AutoSwitchController } from './autoSwitchController';
-import type { ExtensionConfiguration, UserSettingKey } from './configuration';
+import { STATUS_BAR_EXTRA_SETTINGS, type ExtensionConfiguration, type UserSettingKey } from './configuration';
 import type { MenuResult } from './cswapSettings';
 import { setThemedDialogs, themedDialogsOn } from './dialogStyle';
 import { t } from './presentation';
@@ -131,6 +134,7 @@ function currentValues(deps: QuickSettingsDependencies): QuickSettingsValues {
     requestLog: cswapSettingValue(rules, 'usage.requestLog', rules?.requestLog === true),
     ...(rules === undefined ? {} : { terminalLook: { ...(rules.theme === undefined ? {} : { theme: rules.theme }), ...(rules.orgTag === undefined ? {} : { orgTag: rules.orgTag }) } }),
     limits: limitProfileOf(deps.refreshService.getState().snapshot),
+    statusBarHidden: configuration.statusBarHidden(),
     statusBarParts: configuration.statusBarParts(),
     statusBarButtons: configuration.statusBarButtons(),
     barStyle: configuration.barStyle(),
@@ -396,18 +400,17 @@ async function editValue<T>(
 
 // ---- Status bar screen --------------------------------------------------------------------------
 
-/** Saves what the account item shows; nothing ticked hides it. */
+/** Saves the parts the account item shows. The extras keep their own settings. */
 async function saveParts(deps: QuickSettingsDependencies, parts: readonly StatusBarPart[]): Promise<void> {
-  if (parts.length === 0) {
-    await writeUserSetting(deps, 'statusBar.mode', 'hidden');
-    return;
-  }
   // Parts first, then the mode, so the item never flashes an old custom selection.
   await writeUserSetting(deps, 'statusBar.parts', STATUS_BAR_PARTS.filter((part) => parts.includes(part)));
   await writeUserSetting(deps, 'statusBar.mode', 'custom');
 }
 
-const PART_SAMPLES: Record<StatusBarPart, (deps: QuickSettingsDependencies) => string> = {
+/** Takes everything off the status bar; what it showed is kept for "Show the account on the status bar". */
+const hideStatusBar = (deps: QuickSettingsDependencies): Promise<void> => writeUserSetting(deps, 'statusBar.mode', 'hidden');
+
+const PART_SAMPLES: Record<StatusBarPart | StatusBarExtra, (deps: QuickSettingsDependencies) => string> = {
   icon: () => '$(account) $(warning) $(error)',
   slot: () => '#1',
   name: () => t('display name or email'),
@@ -415,30 +418,48 @@ const PART_SAMPLES: Record<StatusBarPart, (deps: QuickSettingsDependencies) => s
   bar: (deps) => barStyleSample(deps.configuration.barStyle()),
   usage: () => '7d 40%',
   reset: () => '↻ 2d 3h',
+  usable: () => t('{0}/{1} usable', 1, 5),
+  countdown: () => '0:42',
+  signIn: () => t('{0} need sign-in', 2),
 };
+
+/** Everything on the status bar now, in display order. */
+function statusBarContent(configuration: ExtensionConfiguration): Array<StatusBarPart | StatusBarExtra> {
+  return configuration.statusBarHidden() ? [] : [...configuration.statusBarParts(), ...configuration.statusBarExtras()];
+}
 
 async function chooseParts(deps: QuickSettingsDependencies): Promise<Outcome> {
   const { statusBar, configuration } = deps;
-  const current = configuration.statusBarParts();
-  type PartItem = vscode.QuickPickItem & { readonly part: StatusBarPart };
-  const items: PartItem[] = STATUS_BAR_PARTS.map((part) => ({ label: statusBarPartLabel(part, t), description: PART_SAMPLES[part](deps), part }));
+  const current = statusBarContent(configuration);
+  type PartItem = vscode.QuickPickItem & { readonly part: StatusBarPart | StatusBarExtra };
+  const partsOf = (selected: readonly PartItem[]) => selected.map((item) => item.part).filter(isStatusBarPart);
+  const extrasOf = (selected: readonly PartItem[]) => STATUS_BAR_EXTRAS.filter((extra) => selected.some((item) => item.part === extra));
+  const items: PartItem[] = [...STATUS_BAR_PARTS, ...STATUS_BAR_EXTRAS].map((part) => ({ label: statusBarPartLabel(part, t), description: PART_SAMPLES[part](deps), part }));
   const picked = await pickMany(items, {
     title: t('Status bar: what to show'),
     placeholder: t('Tick what to show; the status bar previews it. Enter saves, Esc cancels.'),
     back: true,
     isSelected: (item) => current.includes(item.part),
-    onChange: (selected) => statusBar.preview({ parts: selected.map((item) => item.part) }),
+    onChange: (selected) => statusBar.preview({ parts: partsOf(selected), extras: extrasOf(selected) }),
   });
   statusBar.preview(undefined);
   if (picked === undefined) {
     return 'close';
   }
-  if (picked !== BACK) {
-    await saveParts(
-      deps,
-      picked.map((item) => item.part),
-    );
+  if (picked === BACK) {
+    return 'list';
   }
+  if (picked.length === 0) {
+    await hideStatusBar(deps);
+    return 'list';
+  }
+  const [before, now] = [configuration.statusBarExtras(), extrasOf(picked)];
+  for (const extra of STATUS_BAR_EXTRAS) {
+    if (before.includes(extra) !== now.includes(extra)) {
+      await writeUserSetting(deps, STATUS_BAR_EXTRA_SETTINGS[extra], now.includes(extra));
+    }
+  }
+  await saveParts(deps, partsOf(picked));
   return 'list';
 }
 
@@ -495,7 +516,7 @@ async function chooseButtons(deps: QuickSettingsDependencies): Promise<Outcome> 
   return 'list';
 }
 
-type PageAction = 'parts' | 'colors' | 'buttons' | 'usable' | 'countdown' | 'visibility';
+type PageAction = 'parts' | 'colors' | 'buttons' | 'visibility';
 type PageItem = vscode.QuickPickItem & { readonly look?: StatusBarLook; readonly action?: PageAction };
 
 /**
@@ -507,6 +528,7 @@ async function openStatusBarPage(deps: QuickSettingsDependencies): Promise<Outco
   let focus: StatusBarLook | PageAction | undefined;
   for (;;) {
     const parts = configuration.statusBarParts();
+    const content = statusBarContent(configuration);
     const buttons = configuration.statusBarButtons();
     const currentLook = parts.length === 0 ? undefined : matchingLook(parts);
     const items: PageItem[] = [
@@ -519,18 +541,16 @@ async function openStatusBarPage(deps: QuickSettingsDependencies): Promise<Outco
       { label: t('Customize'), kind: vscode.QuickPickItemKind.Separator },
       {
         label: `$(checklist) ${t('Pick what to show…')}`,
-        description: parts.length === 0 ? t('Hidden') : parts.map((part) => statusBarPartLabel(part, t)).join(', '),
+        description: content.length === 0 ? t('Hidden') : content.map((part) => statusBarPartLabel(part, t)).join(', '),
         action: 'parts',
       },
       { label: `$(symbol-color) ${t('Warning colours')}`, description: statusBarColorsLabel(configuration.statusBarColors(), t), action: 'colors' },
-      { label: `$(organization) ${t('How many accounts can be used now')}`, description: onOffLabel(configuration.statusBarUsableAccounts()), action: 'usable' },
-      { label: `$(watch) ${t('Countdown to the next refresh')}`, description: onOffLabel(configuration.statusBarCountdown()), action: 'countdown' },
       {
         label: `$(layout-statusbar) ${t('Buttons')}`,
         description: buttons.length === 0 ? t('none') : buttons.map((button) => `$(${statusBarButtonIcon(button)})`).join(' '),
         action: 'buttons',
       },
-      parts.length === 0
+      content.length === 0
         ? { label: `$(eye) ${t('Show the account on the status bar')}`, action: 'visibility' }
         : { label: `$(eye-closed) ${t('Hide the account from the status bar')}`, action: 'visibility' },
     ];
@@ -564,18 +584,14 @@ async function openStatusBarPage(deps: QuickSettingsDependencies): Promise<Outco
       outcome = await chooseColors(deps);
     } else if (picked.action === 'buttons') {
       outcome = await chooseButtons(deps);
-    } else if (picked.action === 'usable') {
-      await writeUserSetting(deps, 'statusBar.usableAccounts', !configuration.statusBarUsableAccounts());
-    } else if (picked.action === 'countdown') {
-      await writeUserSetting(deps, 'statusBar.countdown', !configuration.statusBarCountdown());
     } else if (picked.action === 'visibility') {
-      if (parts.length > 0) {
+      if (content.length > 0) {
         // Remember the layout (even an old preset mode) so "Show" brings back exactly this.
         await writeUserSetting(deps, 'statusBar.parts', parts);
-        await saveParts(deps, []);
+        await hideStatusBar(deps);
       } else {
         const custom = configuration.customStatusBarParts();
-        await saveParts(deps, custom.length > 0 ? custom : DEFAULT_STATUS_BAR_PARTS);
+        await saveParts(deps, custom.length > 0 || configuration.statusBarExtras().length > 0 ? custom : DEFAULT_STATUS_BAR_PARTS);
       }
     }
     if (outcome === 'close') {
@@ -595,7 +611,7 @@ async function openNotificationsPage(deps: QuickSettingsDependencies): Promise<O
   let focus: NotificationAction = 'weeklyReset';
   for (;;) {
     const settings = configuration.notificationSettings();
-    const signIns = settings.loginExpiry ? deps.signInReminders.choices() : undefined;
+    const signIns = deps.signInReminders.choices();
     const items: NotificationItem[] = [
       {
         label: `$(history) ${t('When a weekly limit resets')}`,
@@ -612,11 +628,11 @@ async function openNotificationsPage(deps: QuickSettingsDependencies): Promise<O
       {
         label: `$(key) ${t('When a login is about to expire')}`,
         description: onOffLabel(settings.loginExpiry),
-        detail: t('3 days before. Once it has expired: every day and on the status bar, until you sign in again.'),
+        detail: t('3 days before. Once it has expired: every day, until you sign in again.'),
         action: 'loginExpiry',
       },
       // Only while there is an account to choose about.
-      ...(signIns === undefined || signIns.needed.length === 0
+      ...(signIns.needed.length === 0
         ? []
         : [
             {

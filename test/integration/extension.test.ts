@@ -405,7 +405,7 @@ suite('Cswap Manager (extension host)', () => {
       // Ends with the countdown to the next refresh while automatic refresh is scheduled.
       assert.match(state.text ?? '', /^#\d+( · [●◐○]{10})?( · \d+:\d{2})?$/, state.text);
       assert.deepEqual(state.buttons, ['refresh', 'dashboard']);
-      api.statusBar.preview({ parts: [] });
+      api.statusBar.preview({ parts: [], extras: [] });
       assert.equal(api.statusBar.currentState().text, undefined, 'previewing nothing hides the item');
       assert.deepEqual(api.statusBar.currentState().buttons, [], 'buttons go with the account item');
       api.statusBar.preview({ buttons: ['settings'] });
@@ -414,6 +414,54 @@ suite('Cswap Manager (extension host)', () => {
       assert.deepEqual(api.statusBar.currentState().buttons, ['refresh', 'dashboard'], 'ending the preview restores the saved settings');
     } finally {
       api.statusBar.preview(undefined);
+      for (const [index, key] of keys.entries()) {
+        await config().update(key, before[index], vscode.ConfigurationTarget.Global);
+      }
+    }
+  });
+
+  test('ticks and unticks everything on the status bar in one list (Quick Settings › Status bar)', async () => {
+    const config = () => vscode.workspace.getConfiguration('cswapManager');
+    const keys = ['statusBar.mode', 'statusBar.parts', 'statusBar.usableAccounts', 'statusBar.countdown', 'statusBar.needSignIn'];
+    const values = () => keys.map((key) => config().inspect(key)?.globalValue);
+    const before = values();
+    let opened: Thenable<unknown> | undefined;
+    // On the status bar page: opens the list, ticks exactly the rows with these labels and saves.
+    const tick = async (page: ShownPicker, ...labels: string[]): Promise<ShownPicker> => {
+      let shown = nextPicker(api);
+      await choose(page, labelled('Pick what to show…'));
+      const list = (await shown) as vscode.QuickPick<vscode.QuickPickItem>;
+      assert.equal(list.items.length, 10, list.items.map((item) => item.label).join(' | '));
+      list.selectedItems = list.items.filter((item) => labels.includes(item.label));
+      assert.equal(list.selectedItems.length, labels.length);
+      await pause(50);
+      shown = nextPicker(api);
+      await accept();
+      return shown;
+    };
+    try {
+      await config().update('statusBar.mode', 'slot', vscode.ConfigurationTarget.Global);
+      for (const key of keys.slice(1)) {
+        await config().update(key, undefined, vscode.ConfigurationTarget.Global);
+      }
+      let shown = nextPicker(api);
+      opened = vscode.commands.executeCommand('cswapManager.quickSettings', 'statusBar');
+      await shown;
+      shown = nextPicker(api);
+      await accept();
+      let page = await tick(await shown, 'Slot number', 'Countdown to the next refresh');
+      assert.deepEqual(values(), ['custom', ['slot'], false, undefined, false], 'only what changed is written');
+      page = await tick(page, 'Accounts that need signing in again');
+      assert.deepEqual(values(), ['custom', [], false, false, true]);
+      assert.equal(api.statusBar.currentState().text, undefined, 'the account item goes');
+      page = await tick(page);
+      assert.deepEqual(values(), ['hidden', [], false, false, true], 'nothing ticked hides it all and keeps the choice');
+      shown = nextPicker(api);
+      await choose(page, labelled('Show the account on the status bar'));
+      await shown;
+      assert.deepEqual(values(), ['custom', [], false, false, true], 'back as it was');
+    } finally {
+      await closeMenu(opened);
       for (const [index, key] of keys.entries()) {
         await config().update(key, before[index], vscode.ConfigurationTarget.Global);
       }

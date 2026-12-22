@@ -57,7 +57,7 @@ Bấm biểu tượng Cswap Manager trên Activity Bar.
 - Chuột phải vào tài khoản để chuyển sang, xem chi tiết hoặc quản lý. **Đặt tên hiển thị…** đặt cho tài khoản một tên tuỳ ý (chữ hoa, dấu cách, dấu tiếng Việt), chỉ lưu trong VS Code và không bao giờ gửi cho cswap.
 
 ### Thanh trạng thái
-Hiện tài khoản đang dùng, ví dụ `#5 · 7d 40%`, chuyển vàng/đỏ khi gần giới hạn và có biểu tượng đồng hồ khi dữ liệu đã cũ. Bấm vào để chuyển tài khoản; nút ⚙ bên cạnh mở **Cài đặt nhanh**. Trong **Cài đặt nhanh › Thanh trạng thái** có thể chọn kiểu dựng sẵn hoặc tick đúng những phần muốn hiện (biểu tượng, slot, tên, gói, thanh tiến trình, phần trăm, thời gian tới reset), cách tô màu cảnh báo và thêm nút Làm mới / Bảng điều khiển; thay đổi được xem trước ngay trên thanh trạng thái.
+Hiện tài khoản đang dùng, ví dụ `#5 · 7d 40%`, chuyển vàng/đỏ khi gần giới hạn và có biểu tượng đồng hồ khi dữ liệu đã cũ. Bấm vào để chuyển tài khoản; nút ⚙ bên cạnh mở **Cài đặt nhanh**. Trong **Cài đặt nhanh › Thanh trạng thái** có thể chọn kiểu dựng sẵn hoặc tick đúng những phần muốn hiện (biểu tượng, slot, tên, gói, thanh tiến trình, phần trăm, thời gian tới reset, số tài khoản đang dùng được, đếm ngược, tài khoản cần đăng nhập lại), cách tô màu cảnh báo và thêm nút Làm mới / Bảng điều khiển; thay đổi được xem trước ngay trên thanh trạng thái.
 
 - **Số tài khoản dùng được**: `dùng được 1/5` cho biết đang có bao nhiêu tài khoản dùng được. Khi không còn tài khoản nào khác thay được thì ghi thêm tài khoản dùng lại được sớm nhất: `dùng được 1/5, #3 lúc 15:00`. Giờ lấy từ chính cswap. Rê chuột để xem chi tiết; tài khoản không đọc được mức dùng được đếm riêng. Không đếm tài khoản đã tắt khỏi xoay vòng. Tắt ở *Cài đặt nhanh › Thanh trạng thái*.
 - **2 cần đăng nhập**: các tài khoản phải đăng nhập lại mới dùng được. Bấm vào để đăng nhập lại lần lượt từng tài khoản. Dòng này tự mất khi các tài khoản đã dùng được (xem [Thông báo](#thông-báo)).
@@ -102,7 +102,7 @@ Mặc định, Claude Code còn kiểm tra phiên thuộc tài khoản nào. Sau
 ### Thông báo
 Bật/tắt từng loại ở *Cài đặt nhanh › Nâng cao… › Thông báo…*. Trừ lời nhắc đăng nhập lại mỗi ngày, mỗi thông báo chỉ hiện một lần (kể cả sau khi tải lại cửa sổ). Chỉ cửa sổ VS Code đang dùng mới hiện thông báo.
 - **Sắp chạm ngưỡng** (`cswapManager.notifyAtUsage`, mặc định 90%; 80%, 95% hoặc tắt): khi chưa bật tự chuyển và tài khoản đang dùng chạm ngưỡng. Nút: **Chuyển sang tài khoản còn nhiều nhất**, **Tự chuyển khi hết hạn mức**.
-- **Đăng nhập sắp hết hạn** (`cswapManager.notifyLoginExpiry`, bật): nhắc một lần, 3 ngày trước khi đăng nhập đã lưu của một tài khoản hết hạn. Tài khoản phải đăng nhập lại mới dùng được thì **được nhắc mỗi ngày** và hiện trên thanh trạng thái cho tới khi bạn đăng nhập lại. Nút **Đăng nhập lại** đi lần lượt qua từng tài khoản như vậy, không làm đổi tài khoản đang dùng. Tài khoản đã tắt khỏi luân phiên thì không nhắc. Tài khoản bạn cố ý để đăng xuất thì bỏ qua bằng **Không nhắc nữa**, **Chọn tài khoản cần nhắc…** hoặc *Thông báo… › Tài khoản cần nhắc…*; sau lần đăng nhập tới, tài khoản đó lại được nhắc như thường.
+- **Đăng nhập sắp hết hạn** (`cswapManager.notifyLoginExpiry`, bật): nhắc một lần, 3 ngày trước khi đăng nhập đã lưu của một tài khoản hết hạn. Tài khoản phải đăng nhập lại mới dùng được thì **được nhắc mỗi ngày** cho tới khi bạn đăng nhập lại. Nút **Đăng nhập lại** đi lần lượt qua từng tài khoản như vậy, không làm đổi tài khoản đang dùng. Tài khoản đã tắt khỏi luân phiên thì không nhắc. Tài khoản bạn cố ý để đăng xuất thì bỏ qua bằng **Không nhắc nữa**, **Chọn tài khoản cần nhắc…** hoặc *Thông báo… › Tài khoản cần nhắc…*; sau lần đăng nhập tới, tài khoản đó lại được nhắc như thường.
 - **Hạn mức tuần reset** (`cswapManager.notifyOnWeeklyReset`, tắt): kèm nút **Chuyển**.
 
 ### Quản lý tài khoản
@@ -190,6 +190,8 @@ Các cài đặt của cswap được cswap lưu (`cswap config`) và cũng áp 
 | `cswapManager.refreshIntervalSeconds` | `120` | Làm mới tự động khi khung Tài khoản, thanh trạng thái hoặc bảng điều khiển đang hiện và cửa sổ đang được chọn. `0` là tắt; tối thiểu 30. |
 | `cswapManager.statusBar.mode` | `slotUsage` | `slotUsage`, `slot`, `nameUsage`, `custom` hoặc `hidden`. |
 | `cswapManager.statusBar.usableAccounts` | `true` | Số tài khoản đang dùng được (`dùng được 1/5`), và khi không còn tài khoản nào khác thay được thì tài khoản nào dùng lại được sớm nhất (`#3 lúc 15:00`). |
+| `cswapManager.statusBar.countdown` | `true` | Thời gian còn lại tới lần làm mới tự động kế tiếp (`0:42`). |
+| `cswapManager.statusBar.needSignIn` | `true` | Mục báo có tài khoản cần đăng nhập lại (`2 cần đăng nhập`). |
 | `cswapManager.confirmSwitch` | `true` | Hỏi trước khi chuyển tài khoản. Chỉ cài đặt người dùng. |
 | `cswapManager.autoSwitch.mode` | `off` | `off`, `notify` (chỉ thông báo) hoặc `switch` (tự động chuyển). Chỉ cài đặt người dùng. |
 | `cswapManager.sidebar.sortOrder` | `slot` | `slot`, `mostUsed`, `leastUsed`, `soonestReset` hoặc `usableFirst` (dùng được ngay lên trước, rồi đến tài khoản sớm dùng lại được, như `cswap list --usable-first`). |

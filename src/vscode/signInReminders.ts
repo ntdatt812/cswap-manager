@@ -43,11 +43,8 @@ export class SignInReminders implements vscode.Disposable {
     this.changed.dispose();
   }
 
-  /** The accounts to remind about; none while `cswapManager.notifyLoginExpiry` is off. */
+  /** The accounts to remind about, on the status bar and once a day: all that need signing in again but those left out. */
   accounts(): Account[] {
-    if (!this.deps.configuration.notifyLoginExpiry()) {
-      return [];
-    }
     const muted = this.muted();
     return this.needed().filter((account) => !muted.includes(accountKey(account)));
   }
@@ -62,6 +59,9 @@ export class SignInReminders implements vscode.Disposable {
   /** After a refresh in the window in front: reminds once a day, and at once of a further account. */
   onRefresh(snapshot: AccountsSnapshot, now: number): void {
     this.forgetSignedIn(snapshot, now);
+    if (!this.deps.configuration.notifyLoginExpiry()) {
+      return;
+    }
     const accounts = this.accounts();
     const last = readSignInReminder(this.deps.memento.get<unknown>(LAST_KEY));
     if (!signInReminderDue(accounts, last, now)) {

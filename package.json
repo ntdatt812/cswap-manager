@@ -838,6 +838,12 @@
           "order": 3.34,
           "markdownDescription": "%config.statusBarUsableAccounts.description%"
         },
+        "cswapManager.statusBar.needSignIn": {
+          "type": "boolean",
+          "default": true,
+          "order": 3.36,
+          "markdownDescription": "%config.statusBarNeedSignIn.description%"
+        },
         "cswapManager.statusBar.buttons": {
           "type": "array",
           "items": {

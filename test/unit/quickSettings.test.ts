@@ -43,6 +43,7 @@ const values: QuickSettingsValues = {
   autoSwitchRules: 'switch at 90% · cooldown 300s · every 60s',
   shareHistory: true,
   tokenUsage: 'haiku',
+  statusBarHidden: false,
   statusBarParts: ['icon', 'slot', 'bar', 'usage'],
   statusBarButtons: ['settings'],
   barStyle: 'parallelograms',
@@ -223,8 +224,9 @@ describe('status bar looks', () => {
     assert.equal(matchingLook(['usage', 'icon', 'slot']), 'compact');
     assert.equal(matchingLook(['icon', 'slot', 'plan', 'bar', 'usage', 'reset']), 'full');
     assert.equal(matchingLook(['icon', 'plan']), undefined);
-    assert.equal(statusBarSummary([], [], t), 'Hidden');
-    assert.equal(statusBarSummary(['icon', 'plan'], ['refresh', 'settings'], t), 'Custom · 2 button(s)');
+    assert.equal(statusBarSummary(true, ['icon', 'plan'], [], t), 'Hidden');
+    assert.equal(statusBarSummary(false, [], [], t), 'Custom', 'only the usable count, the countdown or the sign-in item');
+    assert.equal(statusBarSummary(false, ['icon', 'plan'], ['refresh', 'settings'], t), 'Custom · 2 button(s)');
   });
 });
 

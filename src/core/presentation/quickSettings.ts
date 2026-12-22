@@ -6,7 +6,7 @@ import type { Translate } from './accountTree';
 import { capitalized, formatPercent, usageBar, type BarStyle, type SortOrder, type UsageThresholds } from './format';
 import { LANGUAGE_INFO, SUPPORTED_LANGUAGES, type UiLanguage } from './language';
 import { limitNames, NO_LIMITS_KNOWN, type LimitProfile } from './limits';
-import { STATUS_BAR_BAR_WIDTH, STATUS_BAR_PARTS, type StatusBarButton, type StatusBarColors, type StatusBarPart } from './statusBar';
+import { STATUS_BAR_BAR_WIDTH, STATUS_BAR_PARTS, type StatusBarButton, type StatusBarColors, type StatusBarExtra, type StatusBarPart } from './statusBar';
 
 export type LanguageSetting = 'auto' | UiLanguage;
 export const LANGUAGE_SETTINGS: readonly LanguageSetting[] = ['auto', ...SUPPORTED_LANGUAGES];
@@ -109,7 +109,8 @@ export interface QuickSettingsValues {
   readonly terminalLook?: { readonly theme?: string; readonly orgTag?: string };
   /** Which limits the accounts report, for labels that name them; nothing known when absent. */
   readonly limits?: LimitProfile;
-  /** Parts the status bar item shows; empty when it is hidden. */
+  /** Nothing of the account is on the status bar. */
+  readonly statusBarHidden: boolean;
   readonly statusBarParts: readonly StatusBarPart[];
   readonly statusBarButtons: readonly StatusBarButton[];
   readonly barStyle: BarStyle;
@@ -355,8 +356,14 @@ export function matchingLook(parts: readonly StatusBarPart[]): StatusBarLook | u
   return STATUS_BAR_LOOKS.find((look) => key(STATUS_BAR_LOOK_PARTS[look]) === key(parts));
 }
 
-export function statusBarPartLabel(part: StatusBarPart, t: Translate): string {
+export function statusBarPartLabel(part: StatusBarPart | StatusBarExtra, t: Translate): string {
   switch (part) {
+    case 'usable':
+      return t('How many accounts can be used now');
+    case 'countdown':
+      return t('Countdown to the next refresh');
+    case 'signIn':
+      return t('Accounts that need signing in again');
     case 'icon':
       return t('Usage-level icon');
     case 'slot':
@@ -430,9 +437,9 @@ export function statusBarButtonLabel(button: StatusBarButton, t: Translate): str
   }
 }
 
-export function statusBarSummary(parts: readonly StatusBarPart[], buttons: readonly StatusBarButton[], t: Translate): string {
+export function statusBarSummary(hidden: boolean, parts: readonly StatusBarPart[], buttons: readonly StatusBarButton[], t: Translate): string {
   const look = matchingLook(parts);
-  const item = parts.length === 0 ? t('Hidden') : look === undefined ? t('Custom') : statusBarLookLabel(look, t);
+  const item = hidden ? t('Hidden') : look === undefined ? t('Custom') : statusBarLookLabel(look, t);
   return buttons.length === 0 ? item : `${item} · ${t('{0} button(s)', buttons.length)}`;
 }
 
@@ -504,7 +511,7 @@ function mainRows(values: QuickSettingsValues, t: Translate): QuickSettingsRow[]
     // How it switches matters only while it runs; turned off, the list stays short.
     ...(values.autoSwitchMode === 'off' ? [] : autoSwitchDetailRows(values, t)),
     { separator: true, label: t('Display') },
-    { key: 'statusBar', iconId: 'layout-statusbar', label: t('Status bar'), value: statusBarSummary(values.statusBarParts, values.statusBarButtons, t) },
+    { key: 'statusBar', iconId: 'layout-statusbar', label: t('Status bar'), value: statusBarSummary(values.statusBarHidden, values.statusBarParts, values.statusBarButtons, t) },
     { key: 'barStyle', iconId: 'symbol-numeric', label: t('Progress bar style'), value: `${barStyleLabel(values.barStyle, t)} ${barStyleSample(values.barStyle)}` },
     { key: 'thresholds', iconId: 'symbol-color', label: t('Usage colours'), value: thresholdsLabel(values.thresholds, t) },
     { key: 'sortOrder', iconId: 'list-ordered', label: t('Account order'), value: sortOrderLabel(values.sortOrder, t) },

@@ -58,10 +58,10 @@ Click the Cswap Manager icon in the Activity Bar.
 - **Display names**: *Set Display Name…* gives an account any name (capitals, spaces, accents), shown everywhere instead of the email. It stays in VS Code and is never sent to cswap.
 
 ### Status bar
-Shows the active account, for example `#5 · 7d 40%`. It turns yellow/red near the usage limit and shows a clock icon when the data is out of date. Click it to switch accounts; the ⚙ next to it opens **Quick Settings**. Under **Quick Settings › Status bar** you can pick a ready-made look or tick exactly what to show (usage icon, slot, name, plan, progress bar, percentage, time to reset), choose how warnings are coloured, and add Refresh / Dashboard buttons. Changes preview live on the status bar before you save them. Right-clicking the status bar shows one **Cswap Manager** entry that hides or shows all Cswap items together.
+Shows the active account, for example `#5 · 7d 40%`. It turns yellow/red near the usage limit and shows a clock icon when the data is out of date. Click it to switch accounts; the ⚙ next to it opens **Quick Settings**. Under **Quick Settings › Status bar** you can pick a ready-made look or tick exactly what to show (usage icon, slot, name, plan, progress bar, percentage, time to reset, usable accounts, countdown, accounts that need signing in again), choose how warnings are coloured, and add Refresh / Dashboard buttons. Changes preview live on the status bar before you save them. Right-clicking the status bar shows one **Cswap Manager** entry that hides or shows all Cswap items together.
 
-- **Usable accounts**: `1/5 usable` says how many accounts can be used now. While no other account can take over, the one that is usable again first follows: `1/5 usable, #3 at 15:00`. The times are cswap's own. The tooltip has the details, with accounts whose usage could not be read counted apart. Accounts turned off in rotation are not counted. Turn it off under *Quick Settings › Status bar*.
-- **2 need sign-in**: accounts that cannot be used until you sign in to them again. Click it to sign in to them one after the other. It goes away once they work (see [Notifications](#notifications)).
+- **Usable accounts**: `1/5 usable` says how many accounts can be used now. While no other account can take over, the one that is usable again first follows: `1/5 usable, #3 at 15:00`. The times are cswap's own. The tooltip has the details, with accounts whose usage could not be read counted apart. Accounts turned off in rotation are not counted.
+- **2 need sign-in**: accounts that cannot be used until you sign in to them again. Click it to sign in to them one after the other. It goes away once they work. Accounts left out of the [reminders](#notifications) are not counted.
 
 ### Switching accounts
 **Cswap: Switch Account…** (or click the status bar) opens a picker arranged by what you most likely want:
@@ -99,7 +99,7 @@ cswap replaces the stored login, and Claude Code uses it from its next request, 
 ### Notifications
 *Quick Settings › Advanced… › Notifications…* turns each on or off. Except for the daily sign-in reminder, each shows once (also across reloads). Only the VS Code window in front speaks.
 - **Usage alert** (`cswapManager.notifyAtUsage`, 90% by default; 80%, 95% or off): while automatic switching is off, the active account reached the alert level in one of its windows. Buttons: **Switch to most quota left**, **Switch automatically when used up**.
-- **Login expiry** (`cswapManager.notifyLoginExpiry`, on): three days before an account's stored login expires, once. An account that cannot be used without a new sign-in is then **reminded about every day** and stays on the status bar until you sign in to it again. **Sign In Again** goes through all such accounts one after the other, without switching accounts. Accounts turned off in rotation are not reminded about. Leave out an account you keep signed out on purpose with **Stop Reminding**, **Choose Reminders…** or *Notifications… › Accounts to remind about…*; it is reminded about again after its next sign-in.
+- **Login expiry** (`cswapManager.notifyLoginExpiry`, on): three days before an account's stored login expires, once. An account that cannot be used without a new sign-in is then **reminded about every day** until you sign in to it again. **Sign In Again** goes through all such accounts one after the other, without switching accounts. Accounts turned off in rotation are not reminded about. Leave out an account you keep signed out on purpose with **Stop Reminding**, **Choose Reminders…** or *Notifications… › Accounts to remind about…*; it is reminded about again after its next sign-in.
 - **Weekly reset** (`cswapManager.notifyOnWeeklyReset`, off): an account's weekly limit reset, with **Switch**.
 
 ### Managing accounts
@@ -205,6 +205,8 @@ Each screen has a **← Back** button. The rows marked as cswap settings are sto
 | `cswapManager.statusBar.parts` | `icon`, `slot`, `usage` | With mode `custom`: any of `icon`, `slot`, `name`, `plan`, `bar`, `usage`, `reset`. |
 | `cswapManager.statusBar.colors` | `background` | `background`, `text` (coloured icon/text only) or `none`. |
 | `cswapManager.statusBar.usableAccounts` | `true` | How many accounts can be used now (`1/5 usable`), and while no other one can take over, which is usable again first (`#3 at 15:00`). |
+| `cswapManager.statusBar.countdown` | `true` | The time left until the next automatic refresh (`0:42`). |
+| `cswapManager.statusBar.needSignIn` | `true` | The item for accounts that need signing in again (`2 need sign-in`). |
 | `cswapManager.statusBar.buttons` | `settings` | Buttons next to the account: `refresh`, `dashboard`, `settings`. |
 | `cswapManager.confirmSwitch` | `true` | Ask before switching accounts. User settings only — a workspace cannot turn it off. |
 | `cswapManager.autoSwitch.mode` | `off` | `off`, `notify` (dry runs, tell me) or `switch` (switch automatically). User settings only — a workspace cannot turn it on. |

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- **Everything on the status bar can be ticked on or off in one list**: *Quick Settings › Status bar › Pick what to show…* now also has how many accounts can be used now (`1/5 usable`), the countdown to the next refresh, and the accounts that need signing in again (`2 need sign-in`). The first two had a switch of their own next to the list.
+- The `2 need sign-in` item has its own setting, `cswapManager.statusBar.needSignIn`. Before, it could only be hidden by turning off the login-expiry notification, and turning off that notification now leaves it on the status bar. It can also be shown without the active account.
+
 ## 0.18.0 — 2026-12-22
 - **Accounts that need signing in again no longer go unnoticed.** Before, an expired login was announced once and then forgotten.
   - A reminder **every day** until the account is signed in again, one message for all such accounts.
