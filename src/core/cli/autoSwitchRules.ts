@@ -1,3 +1,4 @@
+import { THRESHOLD_MAX, THRESHOLD_MIN } from '../model/accountPolicy';
 import { ruleField, type AutoSwitchRules } from '../model/autoSwitch';
 
 /**
@@ -26,11 +27,22 @@ export const AUTO_SWITCH_RULE_KEYS = [
 ] as const;
 export type AutoSwitchRuleKey = (typeof AUTO_SWITCH_RULE_KEYS)[number];
 
+/** The cswap release that added a setting, for those the oldest supported cswap does not have. */
+export const RULE_SINCE = {
+  'autoswitch.includeApiKeyAccounts': '1.2',
+  'updates.check': '1.2',
+  'ui.theme': '1.2',
+  'ui.orgTag': '1.2',
+  'usage.requestLog': '1.3',
+  'claude.disableAccountDialog': '1.6',
+} as const satisfies Partial<Record<AutoSwitchRuleKey, string>>;
+export type LaterRuleKey = keyof typeof RULE_SINCE;
+
 export const AUTO_SWITCH_STRATEGIES = ['best', 'weekly-first', 'consume-first', 'priority-consume-first'] as const;
 export type AutoSwitchStrategy = (typeof AUTO_SWITCH_STRATEGIES)[number];
 
 /** `autoswitch.threshold`: cswap 1.3 accepts 40–99.9 (1.1 and 1.2 refused below 50; cswap stays the authority). */
-export const THRESHOLD_RANGE = { min: 40, max: 99.9 } as const;
+export const THRESHOLD_RANGE = { min: THRESHOLD_MIN, max: THRESHOLD_MAX } as const;
 /** `autoswitch.weeklyThreshold` kept its 50–99.9 range in cswap 1.3. */
 export const WEEKLY_THRESHOLD_RANGE = { min: 50, max: 99.9 } as const;
 export const INTERVAL_MIN_SECONDS = 15;
@@ -41,31 +53,8 @@ export const UNHEALTHY_TICKS_RANGE = { min: 1, max: 100 } as const;
 
 /** `ui.theme`: the colours of cswap's own terminal output; `auto` follows the terminal background. */
 export const CSWAP_THEMES = ['auto', 'dark', 'light'] as const;
-export type CswapTheme = (typeof CSWAP_THEMES)[number];
 /** `ui.orgTag`: the `[org]` tag beside accounts in cswap's output; `auto` only where accounts share an email. */
 export const ORG_TAG_MODES = ['auto', 'on', 'off'] as const;
-export type OrgTagMode = (typeof ORG_TAG_MODES)[number];
-
-export const BOOLEAN_RULE_KEYS = [
-  'autoswitch.includeApiKeyAccounts',
-  'claude.disableAccountDialog',
-  'run.shareHistory',
-  'usage.headerProbe',
-  'usage.fableProbe',
-  'usage.requestLog',
-  'updates.check',
-] as const;
-export type BooleanRuleKey = (typeof BOOLEAN_RULE_KEYS)[number];
-type ChoiceKey = 'autoswitch.strategy' | 'ui.theme' | 'ui.orgTag';
-type NumericKey = Exclude<AutoSwitchRuleKey, ChoiceKey | 'autoswitch.model' | BooleanRuleKey>;
-
-export type AutoSwitchRuleUpdate =
-  | { readonly key: NumericKey; readonly value: number }
-  | { readonly key: 'autoswitch.strategy'; readonly value: AutoSwitchStrategy }
-  | { readonly key: 'ui.theme'; readonly value: CswapTheme }
-  | { readonly key: 'ui.orgTag'; readonly value: OrgTagMode }
-  | { readonly key: 'autoswitch.model'; readonly value: string }
-  | { readonly key: BooleanRuleKey; readonly value: boolean };
 
 function choice(text: string, choices: readonly string[]): RuleValidation {
   return choices.includes(text) ? { ok: true, value: text } : { ok: false, range: choices.join(', ') };
@@ -145,36 +134,13 @@ export function validateRuleInput(key: AutoSwitchRuleKey, input: string): RuleVa
   }
 }
 
-/** The typed update for a value `validateRuleInput` accepted for that key. */
-export function ruleUpdate(key: AutoSwitchRuleKey, value: string): AutoSwitchRuleUpdate {
-  switch (key) {
-    case 'autoswitch.strategy':
-      return { key, value: value as AutoSwitchStrategy };
-    case 'autoswitch.model':
-      return { key, value };
-    case 'autoswitch.threshold':
-    case 'autoswitch.weeklyThreshold':
-    case 'autoswitch.cooldownSeconds':
-    case 'autoswitch.intervalSeconds':
-    case 'autoswitch.hysteresisPct':
-    case 'autoswitch.unhealthyTicks':
-      return { key, value: Number(value) };
-    case 'ui.theme':
-      return { key, value: value as CswapTheme };
-    case 'ui.orgTag':
-      return { key, value: value as OrgTagMode };
-    default:
-      return { key, value: value === 'true' };
-  }
-}
-
 /** Builds `config set` arguments only for allow-listed keys with values that pass validation. */
-export function autoSwitchRuleArgs(rule: AutoSwitchRuleUpdate): readonly string[] | undefined {
-  if (!(AUTO_SWITCH_RULE_KEYS as readonly string[]).includes(rule.key)) {
+export function autoSwitchRuleArgs(key: AutoSwitchRuleKey, value: string): readonly string[] | undefined {
+  if (!(AUTO_SWITCH_RULE_KEYS as readonly string[]).includes(key)) {
     return undefined;
   }
-  const validated = validateRuleInput(rule.key, String(rule.value));
-  return validated.ok ? ['config', 'set', rule.key, validated.value] : undefined;
+  const validated = validateRuleInput(key, value);
+  return validated.ok ? ['config', 'set', key, validated.value] : undefined;
 }
 
 /** Whether the settings read back from cswap hold the value the rules editor just wrote. */

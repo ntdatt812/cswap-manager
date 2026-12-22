@@ -186,7 +186,7 @@ describe('ManagementService', () => {
     const fake = new Fake();
     const outcome = await new ManagementService(fake.cli, fake.refresher, new OperationGate()).apply({ kind: 'setDisabled', slot: 1, disabled: true });
     assert.deepEqual(outcome, { kind: 'applied', verification: 'confirmed' });
-    assert.deepEqual(fake.requests, [{ trigger: 'manual', requireFresh: true, verifyActive: false }]);
+    assert.deepEqual(fake.requests, [{ requireFresh: true, verifyActive: false }]);
   });
 
   it('reports mismatch, unverified and failure honestly', async () => {

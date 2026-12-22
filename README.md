@@ -35,7 +35,7 @@ See the usage of all your Claude accounts at a glance, switch the account Claude
 The **Get Started with Cswap Manager** walkthrough goes through these steps with buttons: run **Welcome: Open Walkthrough…** from the Command Palette and pick it.
 
 ## Requirements
-- `cswap` installed and managing at least one account (verified with cswap 1.1.0 and 1.2.0).
+- `cswap` installed and managing at least one account (tested with cswap 1.1 to 1.7).
 - VS Code 1.90 or newer.
 - Windows is the primary platform; macOS/Linux should work but are untested.
 
@@ -51,7 +51,7 @@ The extension finds `cswap` on `PATH` or in `~/.local/bin`. If yours lives elsew
 Click the Cswap Manager icon in the Activity Bar.
 - Accounts are listed by slot; the active account is marked and expanded.
 - Each account row reads `slot · 7d 40% · ↻ 2d 4h · name`: usage per window and the time until reset, padded so the numbers line up in columns, then the name and (dimmed) the plan. The active account has a green check. Expand an account for per-window bars, per-model scopes, plan and how old the data is.
-- **Re-login due** appears (yellow) when an account's stored login expires within 7 days, and in red once it has lapsed — the same 7-day window cswap uses. To renew, log in to that account with `/login` in Claude Code, then run `cswap add`. The dashboard always shows the exact expiry date.
+- **Re-login due** appears (yellow) when an account's stored login expires within 7 days, and in red once it has lapsed — the same 7-day window cswap uses. To renew, use **Sign In Again** on the account (cswap 1.3 or later), or log in to it with `/login` in Claude Code; the extension then stores the new login. The dashboard always shows the exact expiry date.
 - While automatic refresh runs, the view's title shows the active slot and counts down to the next refresh (`0:42`); the dashboard header and the end of the status bar item do too (`#3 · 7d 40% · 0:42`; turn the status bar one off under *Quick Settings › Status bar*).
 - Toolbar: add account, refresh, switch, open dashboard, settings. Filter, sort and diagnostics are in the `…` menu (a clear-filter button appears while a filter is on).
 - Right-click an account to switch to it, show details, or manage it.
@@ -59,6 +59,9 @@ Click the Cswap Manager icon in the Activity Bar.
 
 ### Status bar
 Shows the active account, for example `#5 · 7d 40%`. It turns yellow/red near the usage limit and shows a clock icon when the data is out of date. Click it to switch accounts; the ⚙ next to it opens **Quick Settings**. Under **Quick Settings › Status bar** you can pick a ready-made look or tick exactly what to show (usage icon, slot, name, plan, progress bar, percentage, time to reset), choose how warnings are coloured, and add Refresh / Dashboard buttons. Changes preview live on the status bar before you save them. Right-clicking the status bar shows one **Cswap Manager** entry that hides or shows all Cswap items together.
+
+- **Usable accounts**: `1/5 usable` says how many accounts can be used now. While no other account can take over, the one that is usable again first follows: `1/5 usable, #3 at 15:00`. The times are cswap's own. The tooltip has the details, with accounts whose usage could not be read counted apart. Accounts turned off in rotation are not counted. Turn it off under *Quick Settings › Status bar*.
+- **2 need sign-in**: accounts that cannot be used until you sign in to them again. Click it to sign in to them one after the other. It goes away once they work (see [Notifications](#notifications)).
 
 ### Switching accounts
 **Cswap: Switch Account…** (or click the status bar) opens a picker arranged by what you most likely want:
@@ -94,9 +97,9 @@ cswap replaces the stored login, and Claude Code uses it from its next request, 
 - **Last 7 days** in the details: a small line of the measured usage of the weekly window (and the limiting one), with "about X per day (measured)" once there are enough readings. Only readings the extension has seen are drawn; nothing is projected.
 
 ### Notifications
-*Quick Settings › Advanced… › Notifications…* turns each on or off. Each shows once (also across reloads), and only in the VS Code window in front.
+*Quick Settings › Advanced… › Notifications…* turns each on or off. Except for the daily sign-in reminder, each shows once (also across reloads). Only the VS Code window in front speaks.
 - **Usage alert** (`cswapManager.notifyAtUsage`, 90% by default; 80%, 95% or off): while automatic switching is off, the active account reached the alert level in one of its windows. Buttons: **Switch to most quota left**, **Switch automatically when used up**.
-- **Login expiry** (`cswapManager.notifyLoginExpiry`, on): three days before an account's stored login expires, and when it has. Log in to it again with `/login`; the extension stores the new login by itself.
+- **Login expiry** (`cswapManager.notifyLoginExpiry`, on): three days before an account's stored login expires, once. An account that cannot be used without a new sign-in is then **reminded about every day** and stays on the status bar until you sign in to it again. **Sign In Again** goes through all such accounts one after the other, without switching accounts. Accounts turned off in rotation are not reminded about. Leave out an account you keep signed out on purpose with **Stop Reminding**, **Choose Reminders…** or *Notifications… › Accounts to remind about…*; it is reminded about again after its next sign-in.
 - **Weekly reset** (`cswapManager.notifyOnWeeklyReset`, off): an account's weekly limit reset, with **Switch**.
 
 ### Managing accounts
@@ -201,6 +204,7 @@ Each screen has a **← Back** button. The rows marked as cswap settings are sto
 | `cswapManager.statusBar.mode` | `slotUsage` | `slotUsage`, `slot`, `nameUsage`, `custom` (see `statusBar.parts`) or `hidden`. |
 | `cswapManager.statusBar.parts` | `icon`, `slot`, `usage` | With mode `custom`: any of `icon`, `slot`, `name`, `plan`, `bar`, `usage`, `reset`. |
 | `cswapManager.statusBar.colors` | `background` | `background`, `text` (coloured icon/text only) or `none`. |
+| `cswapManager.statusBar.usableAccounts` | `true` | How many accounts can be used now (`1/5 usable`), and while no other one can take over, which is usable again first (`#3 at 15:00`). |
 | `cswapManager.statusBar.buttons` | `settings` | Buttons next to the account: `refresh`, `dashboard`, `settings`. |
 | `cswapManager.confirmSwitch` | `true` | Ask before switching accounts. User settings only — a workspace cannot turn it off. |
 | `cswapManager.autoSwitch.mode` | `off` | `off`, `notify` (dry runs, tell me) or `switch` (switch automatically). User settings only — a workspace cannot turn it on. |
@@ -234,13 +238,12 @@ Each screen has a **← Back** button. The rows marked as cswap settings are sto
 | "list and status disagree about the active account" | cswap reported two different active accounts; run `cswap status` in a terminal. The extension shows the active account as unknown instead of guessing. |
 | "Claude Code is logged in to an account cswap does not manage yet" | Add it with **＋ Add Account…** (Accounts view) or `cswap add`. |
 | Slanted bars in the sidebar look coarse | Sidebar rows cannot show icons, so **Slanted** draws whole cells there (about 10% each); the switcher, status bar and tooltips show eighths. Pick **Blocks** for steps of about 1% everywhere. |
-| "Re-login due" / usage `relogin_required` | The account's stored login expired. Log in to it with `/login` in Claude Code, then run `cswap add`. |
+| "Re-login due" / usage `relogin_required` | The account's stored login expired. Click `need sign-in` on the status bar or **Sign In Again** on the account (cswap 1.3 or later), or log in to it with `/login` in Claude Code. |
 | A switch or change "could not be confirmed" | cswap ran, but the re-read state did not show the expected result. Refresh and check with `cswap list`. |
 | Anything else | Run **Cswap: Show Diagnostics** and copy the report; it is safe to share. |
 
 ## Known limitations
-- The dashboard closes when the window reloads; reopen it with the command.
-- Another VS Code window picks up a switch made elsewhere on its next refresh.
+- Another VS Code window picks up a switch made in this one within a few seconds; a switch made in a terminal shows on the next refresh.
 - Spend amounts are shown exactly as cswap reports them.
 - Only one cswap operation runs at a time; others wait for it to finish.
 

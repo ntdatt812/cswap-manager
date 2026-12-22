@@ -1,7 +1,8 @@
-import { ACCOUNT_ACTION_IDS, type AccountAction, type AccountActionId, type ManageRow } from '../../shared/dashboardProtocol';
+import type { AccountAction, AccountActionId, ManageRow } from '../../shared/dashboardProtocol';
 import type { Account } from '../model/types';
+import { canSignInAgain } from '../model/accountPolicy';
 import type { Translate } from './accountTree';
-import { epochOf, formatPercent } from './format';
+import { formatPercent } from './format';
 
 /** Actions that make sense for the account's current state (e.g. "Clear switch threshold" only when set). */
 export function availableActions(account: Account): AccountActionId[] {
@@ -74,13 +75,6 @@ export function manageRows(account: Account, t: Translate): ManageRow[] {
   ];
 }
 
-/** Actions shown in the dashboard: the webview allow-list, which leaves removal to native UI. */
-export function accountActions(account: Account, t: Translate): AccountAction[] {
-  return availableActions(account)
-    .filter((id) => (ACCOUNT_ACTION_IDS as readonly string[]).includes(id))
-    .map((id) => ({ id, label: actionLabel(id, t) }));
-}
-
 /**
  * Tree item context value with state flags, matched by `when` clauses in package.json, e.g.
  * `cswap.account:inactive:enabled:nothreshold`.
@@ -93,30 +87,4 @@ export function accountContextValue(account: Account, active: boolean): string {
     account.threshold !== undefined ? 'threshold' : 'nothreshold',
     canSignInAgain(account) ? 'login' : 'nologin',
   ].join(':');
-}
-
-/**
- * Whether switching to the account would hand Claude Code a login that cannot work: the stored login
- * has expired, or cswap marks it as needing a new sign-in or holds no login for it. cswap switches
- * anyway, and the running Claude Code sessions take the new login at once, so they would fail and
- * stop; such an account is offered for signing in again instead.
- */
-export function needsSignIn(account: Account, now: number): boolean {
-  if (account.usageStatus === 'relogin_required' || account.usageStatus === 'no_credentials') {
-    return true;
-  }
-  const expiresAt = epochOf(account.loginExpiresAt);
-  return expiresAt !== undefined && expiresAt <= now;
-}
-
-/** The address cswap gives an account added from a token that names no account of its own. */
-export const TOKEN_PLACEHOLDER_DOMAIN = '@token.local';
-
-/**
- * Whether `cswap login <slot>` can sign the account in again: it refuses an API key (nothing to sign
- * in to) and an account added from a token, which records no account to sign in as.
- */
-export function canSignInAgain(account: Account): boolean {
-  const email = account.email?.toLowerCase();
-  return email !== undefined && !email.endsWith(TOKEN_PLACEHOLDER_DOMAIN) && account.usageStatus !== 'api_key';
 }

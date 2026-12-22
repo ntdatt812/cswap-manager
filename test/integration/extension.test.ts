@@ -75,6 +75,27 @@ function nextPicker(api: TestApi, within = 15_000): Promise<ShownPicker> {
 const accept = () => vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
 
 /**
+ * Closes the menu a test opened and waits for its command to end. A screen comes back once its change
+ * is saved, which can be just after it was closed, so it is closed until the command has ended;
+ * closing it once left the test waiting until mocha's timeout now and then.
+ */
+async function closeMenu(opened: Thenable<unknown> | undefined): Promise<void> {
+  let ended = opened === undefined;
+  const end = () => {
+    ended = true;
+  };
+  void opened?.then(end, end);
+  const close = () => vscode.commands.executeCommand('workbench.action.closeQuickOpen');
+  await close();
+  for (const until = Date.now() + 10_000; !ended && Date.now() < until; ) {
+    await pause(50);
+    await close();
+  }
+  assert.ok(ended, 'the menu did not end after it was closed');
+  await opened;
+}
+
+/**
  * Picks a row on the picker itself, then accepts it. Moving the selection with keys raced the
  * picker on a busy machine; a row set here reaches the window on the next turn of the extension
  * host's event loop (VS Code batches a shown picker's changes), so the accept waits for that.
@@ -123,7 +144,7 @@ suite('Cswap Manager (extension host)', () => {
   });
 
   test('renders live accounts in slot order with dynamic usage children', async function () {
-    const result = await api.refreshService.refresh({ trigger: 'manual', requireFresh: true });
+    const result = await api.refreshService.refresh({ requireFresh: true });
     if (!result.ok && result.error.kind === 'executable-not-found') {
       this.skip();
     }
@@ -160,7 +181,7 @@ suite('Cswap Manager (extension host)', () => {
       this.skip();
       return;
     }
-    const refreshed = await api.refreshService.refresh({ trigger: 'manual', verifyActive: true, requireFresh: true });
+    const refreshed = await api.refreshService.refresh({ verifyActive: true, requireFresh: true });
     const activeSlot = refreshed.ok ? refreshed.snapshot.active.slot : undefined;
     if (activeSlot === undefined) {
       this.skip();
@@ -189,12 +210,56 @@ suite('Cswap Manager (extension host)', () => {
     assert.equal(api.dashboard.isOpen(), false);
   });
 
+  test('fills a dashboard tab VS Code brings back, and never keeps two', async () => {
+    const tabs = () =>
+      vscode.window.tabGroups.all.flatMap((group) => group.tabs).filter((tab) => tab.input instanceof vscode.TabInputWebview && tab.input.viewType.endsWith('cswapManager.dashboard'));
+    const broughtBack = () => vscode.window.createWebviewPanel('cswapManager.dashboard', 'Cswap', vscode.ViewColumn.Active);
+    const dashboard = api.dashboard as unknown as { restore(panel: vscode.WebviewPanel): void };
+    const until = async (count: number) => {
+      for (let tries = 0; tries < 50 && tabs().length !== count; tries++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      assert.equal(tabs().length, count);
+    };
+    // What VS Code does after a reload: the tab exists, and the extension is handed its panel.
+    const panel = broughtBack();
+    dashboard.restore(panel);
+    assert.equal(api.dashboard.isOpen(), true);
+    assert.equal(panel.webview.options.enableScripts, true);
+    assert.equal(panel.webview.options.localResourceRoots?.length, 2);
+    assert.match(panel.webview.html, /dist\/webview\/dashboard\.js/);
+    // A second one gives way to the one already open.
+    dashboard.restore(broughtBack());
+    await until(1);
+    assert.equal(api.dashboard.isOpen(), true);
+    panel.dispose();
+    assert.equal(api.dashboard.isOpen(), false);
+    await until(0);
+    // Opened while a tab brought back still waits for its content: that tab is replaced.
+    broughtBack();
+    await until(1);
+    await vscode.commands.executeCommand('cswapManager.openDashboard');
+    await until(1);
+    assert.equal(api.dashboard.isOpen(), true);
+    await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    await until(0);
+    // What Restart Extensions leaves: a tab in view that the extension is never handed. It is replaced.
+    broughtBack();
+    await until(1);
+    assert.equal(api.dashboard.isOpen(), false);
+    assert.ok(await waitFor(() => api.dashboard.isOpen()), 'replaced by itself');
+    await until(1);
+    await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    await until(0);
+    assert.equal(api.dashboard.isOpen(), false);
+  });
+
   test('sets and clears a switch threshold end-to-end with verification (opt-in: CSWAP_E2E_MUTATE=1)', async function () {
     if (process.env.CSWAP_E2E_MUTATE !== '1') {
       this.skip();
       return;
     }
-    const refreshed = await api.refreshService.refresh({ trigger: 'manual', requireFresh: true });
+    const refreshed = await api.refreshService.refresh({ requireFresh: true });
     assert.ok(refreshed.ok);
     // Only an inactive account without its own threshold, so clearing it restores the exact state.
     const target = refreshed.snapshot.accounts.find((account) => account.slot !== refreshed.snapshot.active.slot && account.threshold === undefined);
@@ -210,7 +275,7 @@ suite('Cswap Manager (extension host)', () => {
   });
 
   test('switches the UI language with cswapManager.language', async function () {
-    const refreshed = await api.refreshService.refresh({ trigger: 'manual', requireFresh: true });
+    const refreshed = await api.refreshService.refresh({ requireFresh: true });
     const activeSlot = refreshed.ok ? refreshed.snapshot.active.slot : undefined;
     if (activeSlot === undefined) {
       this.skip();
@@ -247,8 +312,7 @@ suite('Cswap Manager (extension host)', () => {
       await accept();
       assert.ok(await waitFor(() => confirmValue() === true), `confirmSwitch is ${String(confirmValue())}`);
     } finally {
-      await vscode.commands.executeCommand('workbench.action.closeQuickOpen');
-      await opened;
+      await closeMenu(opened);
       await config().update('confirmSwitch', before, vscode.ConfigurationTarget.Global);
     }
   });
@@ -275,8 +339,7 @@ suite('Cswap Manager (extension host)', () => {
       await accept();
       assert.ok(await waitFor(() => notifyValue() === false), `notifyOnWeeklyReset is ${String(notifyValue())}`);
     } finally {
-      await vscode.commands.executeCommand('workbench.action.closeQuickOpen');
-      await opened;
+      await closeMenu(opened);
       await config().update('notifyOnWeeklyReset', before, vscode.ConfigurationTarget.Global);
     }
   });
@@ -303,8 +366,7 @@ suite('Cswap Manager (extension host)', () => {
       await choose(page, labelled('Update automatically'));
       assert.ok(await waitFor(() => autoValue() === true), `autoUpdateCswap is ${String(autoValue())}`);
     } finally {
-      await vscode.commands.executeCommand('workbench.action.closeQuickOpen');
-      await opened;
+      await closeMenu(opened);
       await config().update('autoUpdateCswap', before, vscode.ConfigurationTarget.Global);
     }
   });
@@ -323,22 +385,22 @@ suite('Cswap Manager (extension host)', () => {
       await new Promise((resolve) => setTimeout(resolve, 500));
       assert.equal(config().get<number>('refreshIntervalSeconds'), 300);
     } finally {
-      await vscode.commands.executeCommand('workbench.action.closeQuickOpen');
-      await opened;
+      await closeMenu(opened);
       await config().update('refreshIntervalSeconds', before, vscode.ConfigurationTarget.Global);
     }
   });
 
   test('customizes the status bar: parts, bar style, buttons and live preview', async () => {
-    await api.refreshService.refresh({ trigger: 'manual' });
+    await api.refreshService.refresh();
     const config = () => vscode.workspace.getConfiguration('cswapManager');
-    const keys = ['statusBar.mode', 'statusBar.parts', 'display.barStyle', 'statusBar.buttons'];
+    const keys = ['statusBar.mode', 'statusBar.parts', 'display.barStyle', 'statusBar.buttons', 'statusBar.usableAccounts'];
     const before = keys.map((key) => config().inspect(key)?.globalValue);
     try {
       await config().update('statusBar.parts', ['slot', 'bar'], vscode.ConfigurationTarget.Global);
       await config().update('display.barStyle', 'circles', vscode.ConfigurationTarget.Global);
       await config().update('statusBar.mode', 'custom', vscode.ConfigurationTarget.Global);
       await config().update('statusBar.buttons', ['refresh', 'dashboard'], vscode.ConfigurationTarget.Global);
+      await config().update('statusBar.usableAccounts', false, vscode.ConfigurationTarget.Global);
       const state = api.statusBar.currentState();
       // Ends with the countdown to the next refresh while automatic refresh is scheduled.
       assert.match(state.text ?? '', /^#\d+( · [●◐○]{10})?( · \d+:\d{2})?$/, state.text);
@@ -380,8 +442,7 @@ suite('Cswap Manager (extension host)', () => {
       shown = nextPicker(api);
       await choose(values, after(values.activeItems[0]));
       await shown;
-      await vscode.commands.executeCommand('workbench.action.closeQuickOpen');
-      await opened;
+      await closeMenu(opened);
     };
     try {
       await config().update('refreshIntervalSeconds', 120, vscode.ConfigurationTarget.Global);
@@ -410,7 +471,7 @@ suite('Cswap Manager (extension host)', () => {
   });
 
   test("refreshes when another window reports a different active account", async function () {
-    const first = await api.refreshService.refresh({ trigger: 'manual', requireFresh: true });
+    const first = await api.refreshService.refresh({ requireFresh: true });
     if (!first.ok) {
       this.skip();
       return;
@@ -429,7 +490,7 @@ suite('Cswap Manager (extension host)', () => {
   });
 
   test('records usage readings (hashed accounts only) and clears them', async function () {
-    const refreshed = await api.refreshService.refresh({ trigger: 'manual', requireFresh: true });
+    const refreshed = await api.refreshService.refresh({ requireFresh: true });
     const keys = refreshed.ok
       ? refreshed.snapshot.accounts.filter((account) => account.usage !== undefined).map(displayNameKey).filter((key): key is string => key !== undefined)
       : [];
@@ -516,7 +577,7 @@ suite('Cswap Manager (extension host)', () => {
   });
 
   test('shows a display name in the sidebar as soon as it is saved, without calling cswap', async function () {
-    const refreshed = await api.refreshService.refresh({ trigger: 'manual' });
+    const refreshed = await api.refreshService.refresh();
     const target = refreshed.ok ? refreshed.snapshot.accounts.find((candidate) => displayNameKey(candidate) !== undefined) : undefined;
     const key = target === undefined ? undefined : displayNameKey(target);
     if (target === undefined || key === undefined) {
@@ -543,7 +604,7 @@ suite('Cswap Manager (extension host)', () => {
   });
 
   test('runs auto-switch in notify mode with real dry runs only (never switches)', async function () {
-    const before = await api.refreshService.refresh({ trigger: 'manual', requireFresh: true });
+    const before = await api.refreshService.refresh({ requireFresh: true });
     if (!before.ok) {
       this.skip();
       return;
@@ -562,7 +623,7 @@ suite('Cswap Manager (extension host)', () => {
       const state = service.getState();
       assert.ok(['no-action', 'switched', 'blocked'].includes(state.lastOutcome ?? ''), String(state.lastOutcome));
       assert.equal(state.lastSwitch?.dryRun ?? true, true, 'notify mode never performs a real switch');
-      const after = await api.refreshService.refresh({ trigger: 'manual', requireFresh: true });
+      const after = await api.refreshService.refresh({ requireFresh: true });
       assert.ok(after.ok);
       assert.equal(after.snapshot.active.slot, before.snapshot.active.slot, 'active account unchanged');
     } finally {

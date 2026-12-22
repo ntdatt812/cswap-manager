@@ -6,13 +6,13 @@ import type { Account, AccountsSnapshot } from '../core/model/types';
 import { actionLabel, availableActions } from '../core/presentation/accountActions';
 import { accountName } from '../core/presentation/accountTree';
 import { formatPercent } from '../core/presentation/format';
-import { sanitizeLabel } from '../core/presentation/statusBar';
-import { neutralizeLinks } from '../core/security/redact';
+import { sanitizeLabel, noticeText } from '../core/security/redact';
 import type { ManageOutcome, ManagementService } from '../core/service/managementService';
 import type { OperationGate } from '../core/service/operationGate';
 import type { RefreshService } from '../core/service/refreshService';
 import { DISPLAY_NAME_MAX, cleanDisplayName, displayNameKey } from '../core/model/displayNames';
 import { PRIORITY_MAX, PRIORITY_MIN, parsePriority } from '../core/model/priorities';
+import { accountAt } from '../core/model/reconcile';
 import type { ExtensionConfiguration } from './configuration';
 import { confirm } from './confirm';
 import { describeCliError, showBusy, showCliFailure } from './messages';
@@ -30,7 +30,7 @@ export interface ManageFlowDependencies {
 
 /** Account names come from the CLI: strip icon syntax and link syntax before they reach any UI text. */
 function label(account: Account): string {
-  return neutralizeLinks(sanitizeLabel(t('slot {0} ({1})', account.slot, accountName(account, t))));
+  return noticeText(t('slot {0} ({1})', account.slot, accountName(account, t)));
 }
 
 async function snapshotOrRefresh(deps: ManageFlowDependencies): Promise<AccountsSnapshot | undefined> {
@@ -38,7 +38,7 @@ async function snapshotOrRefresh(deps: ManageFlowDependencies): Promise<Accounts
   if (existing !== undefined) {
     return existing;
   }
-  const result = await deps.refreshService.refresh({ trigger: 'manual' });
+  const result = await deps.refreshService.refresh();
   if (!result.ok && result.snapshot === undefined) {
     void vscode.window.showErrorMessage(describeCliError(result.error));
     return undefined;
@@ -81,7 +81,7 @@ async function promptDisplayName(deps: ManageFlowDependencies, account: Account)
   }
   const cleaned = cleanDisplayName(value);
   vscode.window.setStatusBarMessage(
-    neutralizeLinks(sanitizeLabel(cleaned === '' ? t('Display name of slot {0} removed.', account.slot) : t('Slot {0} is now shown as "{1}".', account.slot, cleaned))),
+    noticeText(cleaned === '' ? t('Display name of slot {0} removed.', account.slot) : t('Slot {0} is now shown as "{1}".', account.slot, cleaned)),
     5000,
   );
 }
@@ -132,7 +132,7 @@ async function promptMove(account: Account, snapshot: AccountsSnapshot): Promise
     if (slot === account.slot) {
       continue;
     }
-    const occupant = snapshot.accounts.find((candidate) => candidate.slot === slot);
+    const occupant = accountAt(snapshot, slot);
     items.push({
       label: t('Slot {0}', slot),
       description: occupant === undefined ? t('empty — move there') : sanitizeLabel(t('swap with {0}', accountName(occupant, t))),
@@ -145,11 +145,11 @@ async function promptMove(account: Account, snapshot: AccountsSnapshot): Promise
 
 /** "Move to slot…" confirms in a modal; drag and drop offers Undo instead (`runDropMove`). */
 async function confirmMove(account: Account, targetSlot: number, snapshot: AccountsSnapshot): Promise<ManageOperation | undefined> {
-  const occupant = snapshot.accounts.find((candidate) => candidate.slot === targetSlot);
+  const occupant = accountAt(snapshot, targetSlot);
   const consequence =
     occupant === undefined
       ? t('Slot {0} becomes free.', account.slot)
-      : neutralizeLinks(sanitizeLabel(t('{0} moves to slot {1}.', accountName(occupant, t), account.slot)));
+      : noticeText(t('{0} moves to slot {1}.', accountName(occupant, t), account.slot));
   const proceed = t('Move');
   const choice = await confirm(
     {
@@ -258,7 +258,7 @@ function report(deps: ManageFlowDependencies, operation: ManageOperation, accoun
       return;
     case 'applied':
       if (outcome.verification === 'confirmed') {
-        const text = neutralizeLinks(sanitizeLabel(`Cswap: ${successText(operation, account)}`));
+        const text = noticeText(`Cswap: ${successText(operation, account)}`);
         if (undo === undefined) {
           void vscode.window.showInformationMessage(text);
         } else {
@@ -290,7 +290,7 @@ export async function runAccountAction(deps: ManageFlowDependencies, action: Acc
   if (snapshot === undefined) {
     return undefined;
   }
-  const account = slot === undefined ? await pickAccount(snapshot, t('Manage a Cswap account')) : snapshot.accounts.find((candidate) => candidate.slot === slot);
+  const account = slot === undefined ? await pickAccount(snapshot, t('Manage a Cswap account')) : accountAt(snapshot, slot);
   if (account === undefined) {
     if (slot !== undefined) {
       void vscode.window.showErrorMessage(t('That account is no longer listed by cswap. Refresh and try again.'));
@@ -344,7 +344,7 @@ export async function runDropMove(deps: ManageFlowDependencies, slot: number, ta
   if (snapshot === undefined) {
     return undefined;
   }
-  const account = snapshot.accounts.find((candidate) => candidate.slot === slot);
+  const account = accountAt(snapshot, slot);
   if (account === undefined) {
     void vscode.window.showErrorMessage(t('That account is no longer listed by cswap. Refresh and try again.'));
     return undefined;

@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+- **Accounts that need signing in again no longer go unnoticed.** Before, an expired login was announced once and then forgotten.
+  - A reminder **every day** until the account is signed in again, one message for all such accounts.
+  - An item on the status bar (`2 need sign-in`) for as long as there are any.
+  - **Sign In Again** (reminder, status bar item, dashboard, or **Cswap: Sign In to Expired Accounts…**) goes through them one after the other, naming the account each time. After one that did not work you can try again or go on to the next.
+  - An account you leave signed out on purpose can be left out (**Stop Reminding**, or *Notifications… › Accounts to remind about…*). It is reminded about again after its next sign-in. Accounts turned off in rotation are never reminded about.
+- **The status bar says how many accounts can be used now**: `1/5 usable`, and while no other account can take over, which one is usable again first: `1/5 usable, #3 at 15:00`. Taken from cswap's own usage and reset times. Turn it off with `cswapManager.statusBar.usableAccounts` or in *Quick Settings › Status bar*. The tooltip has the details.
+- **The dashboard comes back after the window reloads**, with its selection, sort order and open sections. After **Restart Extensions**, as for an extension update, it is opened afresh in the same place. Before, it closed, or stayed as a page whose buttons did nothing.
+- The dashboard's sign-in suggestion now has a button and no longer says to use `/login`; logins about to expire are a suggestion of their own. *All good. Nothing to do right now* no longer shows next to it.
+- **Fixed: switching**
+  - *Switch to most quota left* could suggest or announce an account cswap would not pick. The picker now counts quota the way cswap does, with the 5-hour and weekly limits and the per-model limits you chose.
+  - An account is refused, with the reason, when its data changed or could not be read just before the switch. If the login needs renewing, you are offered to sign in again.
+  - An account at 99% is no longer listed under *At limit*: it still has quota.
+- **Fixed: usage and reset times**
+  - The extra-usage credit is no longer taken for a limit of the plan, so it cannot mark an account as full or near its limit.
+  - A reset time that has passed is no longer shown or used for sorting.
+  - A failed usage reading is described in words on the status bar and in the sidebar instead of a code such as `rate_limited`.
+- **Fixed: auto-switch**
+  - A new check interval applies at once, not after the wait already running.
+  - A cswap command that failed without saying anything is reported as an error. Before, it counted as "nothing to do".
+- **Fixed: several windows open**
+  - The weekly-reset notice, the offer to add a new login and storing a renewed login happen once, not once per window.
+- **Fixed: other**
+  - With no account in cswap yet, the extension notices that Claude Code is logged in and offers to add that account.
+  - Updating cswap with *Open in terminal* stops after 15 minutes. Before, a stuck update blocked switching until the window was closed.
+  - Dashboard buttons keep the keyboard focus while they cannot be used, and screen readers hear why a limit is missing.
+  - Changing one auto-switch rule after another no longer waits for cswap between them.
+
 ## 0.17.0 — 2026-12-16
 - **What cswap 1.3–1.7 added can now be used from VS Code.** Before, the newer releases were only marked as tested.
   - **Open sessions after a switch** (*Quick Settings › Switching*; cswap 1.6, `claude.disableAccountDialog`):

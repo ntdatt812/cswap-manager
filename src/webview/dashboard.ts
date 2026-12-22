@@ -96,12 +96,9 @@ function el<K extends keyof HTMLElementTagNameMap>(
 function button(
   text: string,
   onClick: () => void,
-  options: { className?: string; disabled?: boolean; inert?: boolean; focusKey?: string; title?: string } = {},
+  options: { className?: string; inert?: boolean; focusKey?: string; title?: string } = {},
 ): HTMLButtonElement {
   const node = el('button', { className: options.className ?? 'button', text, attrs: { type: 'button' } });
-  if (options.disabled) {
-    node.disabled = true;
-  }
   // Does nothing for now but keeps keyboard focus, which a disabled button would drop.
   if (options.inert) {
     node.setAttribute('aria-disabled', 'true');
@@ -120,6 +117,10 @@ function button(
   return node;
 }
 
+function clampPct(value: number): number {
+  return Math.min(100, Math.max(0, value));
+}
+
 function bar(
   label: string,
   pct: number | undefined,
@@ -129,7 +130,7 @@ function bar(
 ): HTMLElement {
   const { className = 'bar', pace } = options;
   const fill = el('span', { className: 'bar-fill' });
-  const clamped = pct === undefined ? 0 : Math.max(0, Math.min(100, pct));
+  const clamped = clampPct(pct ?? 0);
   fill.style.width = `${clamped}%`;
   const attrs: Record<string, string> = {
     role: 'meter',
@@ -145,7 +146,7 @@ function bar(
   if (pace !== undefined) {
     // A thin tick where an even pace would be by now; hovering the bar explains it.
     const tick = el('span', { className: 'bar-pace', attrs: { 'aria-hidden': 'true' } });
-    tick.style.left = `${Math.max(0, Math.min(100, pace.pct))}%`;
+    tick.style.left = `${clampPct(pace.pct)}%`;
     node.append(tick);
     node.title = pace.text;
   }
@@ -244,15 +245,9 @@ function setText(node: HTMLElement, text: string): void {
   }
 }
 
-function setFreshnessText(text: string): void {
-  if (freshness.textContent !== text) {
-    freshness.textContent = text;
-  }
-}
-
 function tickCountdown(): void {
   if (model?.nextRefreshAt !== undefined) {
-    setFreshnessText(countdownText(model.nextRefreshAt - Date.now()));
+    setText(freshness, countdownText(model.nextRefreshAt - Date.now()));
   }
 }
 
@@ -275,7 +270,7 @@ function updateCountdownTimer(counting: boolean): void {
 function renderFreshness(current: DashboardModel): void {
   const due = current.nextRefreshAt;
   const counting = due !== undefined;
-  setFreshnessText(counting ? countdownText(due - Date.now()) : current.busy ? current.strings.busy : current.freshnessText);
+  setText(freshness, counting ? countdownText(due - Date.now()) : current.busy ? current.strings.busy : current.freshnessText);
   freshness.title = counting ? current.freshnessText : '';
   freshness.setAttribute('aria-live', counting ? 'off' : 'polite');
   freshness.className = `pill tone-${current.busy ? 'neutral' : current.freshnessTone}${current.busy ? ' busy' : ''}${counting ? ' countdown' : ''}`;
@@ -287,7 +282,7 @@ function renderHeader(current: DashboardModel): void {
   title.textContent = s.title;
   renderFreshness(current);
   actions.replaceChildren(
-    button(s.refresh, () => post({ type: 'refresh' }), { disabled: current.busy, focusKey: 'action:refresh', className: 'button' }),
+    button(s.refresh, () => post({ type: 'refresh' }), { inert: current.busy, focusKey: 'action:refresh', className: 'button' }),
     button(s.settings, () => post({ type: 'openSettings' }), { focusKey: 'action:settings', className: 'button secondary' }),
     button(s.diagnostics, () => post({ type: 'showDiagnostics' }), { focusKey: 'action:diagnostics', className: 'button ghost' }),
   );
@@ -315,10 +310,13 @@ function renderInsights(current: DashboardModel): void {
         insight.switchSlot !== undefined &&
           insight.actionLabel !== undefined &&
           button(insight.actionLabel, () => post({ type: 'switchToAccount', slot: insight.switchSlot ?? 0 }), {
-            disabled: !canSwitch,
+            inert: !canSwitch,
             focusKey: `insight:${insight.id}`,
             className: 'button',
           }),
+        insight.id === 'relogin' &&
+          insight.actionLabel !== undefined &&
+          button(insight.actionLabel, () => post({ type: 'signInAgain' }), { focusKey: `insight:${insight.id}`, className: 'button' }),
       ]),
     ),
   );
@@ -359,8 +357,8 @@ function activeCard(current: DashboardModel, active: ActiveOverview | undefined)
         ]),
         active.flag !== undefined && el('span', { className: `flag tone-${active.flag.tone}`, text: active.flag.text }),
         el('div', { className: 'card-actions' }, [
-          button(s.switchBest, () => post({ type: 'switchStrategy', strategy: 'best' }), { disabled: !canSwitch, focusKey: 'action:best', className: 'button secondary small' }),
-          button(s.switchNext, () => post({ type: 'switchStrategy', strategy: 'next-available' }), { disabled: !canSwitch, focusKey: 'action:next', className: 'button ghost small' }),
+          button(s.switchBest, () => post({ type: 'switchStrategy', strategy: 'best' }), { inert: !canSwitch, focusKey: 'action:best', className: 'button secondary small' }),
+          button(s.switchNext, () => post({ type: 'switchStrategy', strategy: 'next-available' }), { inert: !canSwitch, focusKey: 'action:next', className: 'button ghost small' }),
         ]),
       ]),
       el('div', { className: 'active-meters' }, active.meters.map((meter) => meterBlock(meter, true))),
@@ -450,9 +448,10 @@ function usageCell(row: DashboardRow): HTMLTableCellElement {
     { className: 'col-usage' },
     row.usage.map((cell) =>
       cell.absent !== undefined
-        ? el('div', { className: 'usage-line absent', attrs: { title: cell.absent, 'aria-label': `${cell.label}: ${cell.absent}` } }, [
+        ? el('div', { className: 'usage-line absent', attrs: { title: cell.absent } }, [
             el('span', { className: 'usage-label', text: cell.label }),
-            el('span', { attrs: { 'aria-hidden': 'true' } }),
+            // Where the bar would be: the reason in words, for screen readers (a label on the plain row is not read out).
+            el('span', {}, [el('span', { className: 'visually-hidden', text: cell.absent })]),
             el('span', { className: 'usage-pct', text: cell.pctText, attrs: { 'aria-hidden': 'true' } }),
           ])
         : el('div', { className: 'usage-line' }, [
@@ -690,14 +689,14 @@ function manageList(current: DashboardModel, slot: number, rows: NonNullable<Det
     rows.map((row) =>
       el('div', { className: 'manage-row' }, [
         el('span', { className: 'muted', text: row.label }),
-        el('span', { className: 'manage-value ellipsis', text: row.value, attrs: { title: row.value } }),
+        el('span', { className: 'ellipsis', text: row.value, attrs: { title: row.value } }),
         el(
           'span',
           { className: 'manage-actions' },
           row.actions.map((action) =>
             button(action.label, () => post({ type: 'manageAccount', action: action.id, slot }), {
               className: 'link-action',
-              disabled: current.busy,
+              inert: current.busy,
               focusKey: `action:${action.id}:${slot}`,
               title: `${row.label}: ${action.label}`,
             }),
@@ -793,7 +792,7 @@ function renderAccountDetail(current: DashboardModel, account: AccountDetail, ac
       el('div', { className: 'badges' }, account.badges.map((badge) => el('span', { className: `chip tone-${badge.tone}`, text: badge.text }))),
       account.canSwitch &&
         button(s.switchToAccount, () => post({ type: 'switchToAccount', slot: account.slot }), {
-          disabled: current.busy,
+          inert: current.busy,
           focusKey: `switch:${account.slot}`,
           className: 'button wide',
         }),

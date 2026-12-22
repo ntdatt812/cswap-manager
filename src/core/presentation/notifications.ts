@@ -2,9 +2,12 @@ import { createHash } from 'node:crypto';
 import { displayNameKey } from '../model/displayNames';
 import { activeAccount } from '../model/reconcile';
 import type { Account, AccountsSnapshot, UsageWindow } from '../model/types';
+import { epochOf } from '../model/time';
+import { needsSignIn } from '../model/accountPolicy';
+import { isRecord } from '../model/json';
 import { hasUnavailableUsage, loginDue } from './accountTree';
-import { epochOf } from './format';
-import { fullestWindow } from './statusBar';
+import { inUse } from './readiness';
+import { fullestWindow, clamp } from './format';
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -48,10 +51,11 @@ export interface NoticeRecord {
 
 /** Clamps a usage alert level to 0–100; anything that is not a number is the default. */
 export function normalizeUsageAlertPct(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : DEFAULT_USAGE_ALERT_PCT;
+  return typeof value === 'number' && Number.isFinite(value) ? clamp(value, 0, 100) : DEFAULT_USAGE_ALERT_PCT;
 }
 
-function accountKey(account: Account): string {
+/** Names an account without its email: {@link displayNameKey}, or the slot when it has no email. */
+export function accountKey(account: Account): string {
   return displayNameKey(account) ?? `slot${account.slot}`;
 }
 
@@ -64,23 +68,38 @@ function sameTime(a: number | undefined, b: number | undefined): boolean {
   return a === undefined || b === undefined ? a === b : Math.abs(a - b) < SAME_TIME_MS;
 }
 
-/** Whether this notice (same account, window or phase, and time) was shown already. */
-export function noticeShown(records: readonly NoticeRecord[], notice: NoticeRecord): boolean {
-  return records.some((record) => record.id === notice.id && sameTime(record.at, notice.at));
+const inForce = (record: NoticeRecord, now: number): boolean => record.until === undefined || record.until > now;
+
+/** Whether this notice (same account, window or phase, and time) was shown already and has not lapsed. */
+export function noticeShown(records: readonly NoticeRecord[], notice: NoticeRecord, now: number): boolean {
+  return records.some((record) => record.id === notice.id && sameTime(record.at, notice.at) && inForce(record, now));
 }
 
 /** The records to keep once `notice` is shown: lapsed ones dropped, newest last, at most {@link MAX_NOTICE_RECORDS}. */
 export function rememberNotice(records: readonly NoticeRecord[], notice: NoticeRecord, now: number): NoticeRecord[] {
-  return [...records.filter((record) => record.until === undefined || record.until > now), notice].slice(-MAX_NOTICE_RECORDS);
+  return [...records.filter((record) => inForce(record, now)), notice].slice(-MAX_NOTICE_RECORDS);
+}
+
+/** Once per account and weekly period: `resetAt` is when the period that just began ends. */
+export function weeklyResetNotice(account: Account, resetAt: number): NoticeRecord {
+  return { id: `weekly|${accountKey(account)}`, at: resetAt, until: resetAt };
+}
+
+/** Once per account and renewed login, which `expiresAt` tells apart. */
+export function renewedLoginNotice(account: Account, expiresAt: number): NoticeRecord {
+  return { id: `renewed|${accountKey(account)}`, at: expiresAt, until: expiresAt };
+}
+
+/** The offer to add a login cswap does not manage; made again after a day if that is still so. */
+export const UNMANAGED_LOGIN_NOTICE_ID = 'unmanaged';
+
+export function unmanagedLoginNotice(now: number): NoticeRecord {
+  return { id: UNMANAGED_LOGIN_NOTICE_ID, until: now + DAY_MS };
 }
 
 function isNoticeRecord(value: unknown): value is NoticeRecord {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  const record = value as Record<string, unknown>;
   const optionalTime = (time: unknown) => time === undefined || (typeof time === 'number' && Number.isFinite(time));
-  return typeof record.id === 'string' && record.id.length <= MAX_NOTICE_ID_LENGTH && optionalTime(record.at) && optionalTime(record.until);
+  return isRecord(value) && typeof value.id === 'string' && value.id.length <= MAX_NOTICE_ID_LENGTH && optionalTime(value.at) && optionalTime(value.until);
 }
 
 /** Records read back from storage; anything malformed is dropped. */
@@ -121,28 +140,77 @@ export function usageAlert(snapshot: AccountsSnapshot, alertPct: number, now: nu
   };
 }
 
-/** `soon`: the stored login expires within {@link LOGIN_REMINDER_WITHIN_MS}; `expired`: it has. */
-export type LoginPhase = 'soon' | 'expired';
-
 export interface LoginReminder {
   readonly account: Account;
-  readonly phase: LoginPhase;
   readonly expiresAt: number;
-  /** Once per account, login expiry time and phase: a renewed login has a new expiry time. */
+  /** Once per account and login expiry time: a renewed login has a new expiry time. */
   readonly notice: NoticeRecord;
 }
 
-/** Every account whose stored login expires within three days or has expired, in slot order. */
+/**
+ * Every account in use whose stored login expires within three days, in slot order. One that already
+ * needs signing in again is not reminded about here but daily, until that is done ({@link signInReminderDue}).
+ */
 export function loginReminders(snapshot: AccountsSnapshot, now: number): LoginReminder[] {
   return snapshot.accounts.flatMap((account) => {
     const due = loginDue(account, now);
-    if (due === undefined || due.expiresAt - now > LOGIN_REMINDER_WITHIN_MS) {
+    if (due === undefined || due.expiresAt - now > LOGIN_REMINDER_WITHIN_MS || needsSignIn(account, now) || !inUse(account, snapshot)) {
       return [];
     }
-    const phase: LoginPhase = due.expired ? 'expired' : 'soon';
-    const id = `login|${accountKey(account)}|${phase}`;
-    // "Soon" is moot once the login has expired; "expired" stays until newer notices push it out.
-    const notice: NoticeRecord = phase === 'soon' ? { id, at: due.expiresAt, until: due.expiresAt } : { id, at: due.expiresAt };
-    return [{ account, phase, expiresAt: due.expiresAt, notice }];
+    const notice: NoticeRecord = { id: `login|${accountKey(account)}|soon`, at: due.expiresAt, until: due.expiresAt };
+    return [{ account, expiresAt: due.expiresAt, notice }];
   });
+}
+
+/** The daily sign-in reminder comes back after this long: under a day, so it does not drift later each day. */
+export const SIGN_IN_REMINDER_EVERY_MS = 20 * HOUR_MS;
+
+/** The last sign-in reminder shown: when, and for which accounts ({@link accountKey}, so no emails). */
+export interface SignInReminderRecord {
+  readonly at: number;
+  readonly keys: readonly string[];
+}
+
+const isKey = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_PART_LENGTH;
+
+/** Account keys read back from storage; anything malformed is dropped. */
+export function readAccountKeys(value: unknown): string[] {
+  return Array.isArray(value) ? [...new Set(value.filter(isKey))].slice(-MAX_NOTICE_RECORDS) : [];
+}
+
+export function readSignInReminder(value: unknown): SignInReminderRecord | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { at, keys } = value;
+  return typeof at === 'number' && Number.isFinite(at) ? { at, keys: readAccountKeys(keys) } : undefined;
+}
+
+/** Whether the last reminder is old enough for another one (or from a clock that was ahead). */
+function reminderLapsed(last: SignInReminderRecord | undefined, now: number): boolean {
+  return last === undefined || Math.abs(now - last.at) >= SIGN_IN_REMINDER_EVERY_MS;
+}
+
+/** Whether to remind of these accounts now: once a day, and at once for an account not reminded of yet. */
+export function signInReminderDue(accounts: readonly Account[], last: SignInReminderRecord | undefined, now: number): boolean {
+  return accounts.length > 0 && (reminderLapsed(last, now) || accounts.some((account) => last?.keys.includes(accountKey(account)) !== true));
+}
+
+/**
+ * The record once a reminder is shown. Within the day it keeps the accounts named before, so one
+ * whose state comes and goes is not announced again each time.
+ */
+export function rememberSignInReminder(accounts: readonly Account[], last: SignInReminderRecord | undefined, now: number): SignInReminderRecord {
+  const before = last === undefined || reminderLapsed(last, now) ? [] : last.keys;
+  return { at: now, keys: [...new Set([...before, ...accounts.map(accountKey)])] };
+}
+
+/**
+ * The accounts still left out of the reminders: one that works again is reminded about the next time
+ * its login expires. Working means that cswap read it with a login that is good; an account held out
+ * of rotation, one that could not be read this time and one missing from the list keep their choice.
+ */
+export function keptMutes(muted: readonly string[], snapshot: AccountsSnapshot, now: number): string[] {
+  const working = new Set(snapshot.accounts.filter((account) => !hasUnavailableUsage(account) && !needsSignIn(account, now)).map(accountKey));
+  return muted.filter((key) => !working.has(key));
 }

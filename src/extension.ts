@@ -14,12 +14,12 @@ import { AutoSwitchController } from './vscode/autoSwitchController';
 import { registerCommands } from './vscode/commands';
 import { useThemedDialogsOnce } from './vscode/dialogStyle';
 import { SignInRunner } from './vscode/signIn';
-import type { CswapVersionProvider } from './core/cli/version';
+import { SignInReminders } from './vscode/signInReminders';
+import type { CliVersion, CswapVersionProvider } from './core/cli/version';
 import { CONFIG_SECTION, ExtensionConfiguration } from './vscode/configuration';
 import { DashboardController } from './vscode/dashboardPanel';
 import { configureLocalization } from './vscode/l10n';
 import { Logger } from './vscode/logger';
-import { describeCliError } from './vscode/messages';
 import { applyDisplayNames } from './core/model/displayNames';
 import { PriorityStore } from './core/service/priorityStore';
 import { CrossWindowSync } from './vscode/crossWindowSync';
@@ -30,6 +30,7 @@ import { AccountAdder } from './vscode/addAccountFlow';
 import { watchNotifications } from './vscode/notifications';
 import { ProjectAccounts } from './vscode/projectAccounts';
 import { keepPickersOpenOnFocusLoss, onDidShowPicker, type ShownPicker } from './vscode/quickPick';
+import { ShownNotices } from './vscode/shownNotices';
 import { StatusBarController } from './vscode/statusBarController';
 
 /** Exposed only when running under the extension test harness. */
@@ -103,8 +104,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     }
   });
   const autoRefresh = new AutoRefreshController(refreshService, configuration);
-  const accountsView = new AccountsView({ refreshService, configuration, autoRefresh, describeError: describeCliError });
-  const statusBar = new StatusBarController({ refreshService, switchService, configuration, autoRefresh, describeError: describeCliError });
+  const accountsView = new AccountsView({ refreshService, configuration, autoRefresh });
   const autoSwitch = new AutoSwitchController({ context, cli, gate, refreshService, switchService, configuration, logger, homeDir });
   const crossWindow = new CrossWindowSync(context.globalStorageUri, refreshService, logger);
   const updateCheck = new CswapUpdateCheck({
@@ -122,20 +122,25 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     automatic: () => context.extensionMode !== vscode.ExtensionMode.Test && configuration.autoUpdateCswap(),
   });
   const projectAccounts = new ProjectAccounts({ cli, resolver, refreshService, gate, logger, homeDir });
+  let versionRead: CliVersion | undefined;
   const cswapVersion: CswapVersionProvider = async (enough) => {
-    const known = updateCheck.getState().current;
+    const known = versionRead ?? updateCheck.getState().current;
     if (enough(known)) {
       return known;
     }
     const read = await cli.version();
-    return read.ok ? read.value : known;
+    versionRead = read.ok ? read.value : known;
+    return versionRead;
   };
   const signIn = new SignInRunner({ resolver, refreshService, cswapVersion, homeDir, memento: context.globalState });
-  const accountAdder = new AccountAdder({ refreshService, managementService, gate, homeDir, signIn });
+  const signInReminders = new SignInReminders({ memento: context.globalState, refreshService, configuration, signIn });
+  const statusBar = new StatusBarController({ refreshService, switchService, configuration, autoRefresh, signInReminders });
+  const shown = new ShownNotices(context.globalState);
+  const accountAdder = new AccountAdder({ refreshService, managementService, gate, homeDir, signIn, shown });
   // The extension test host runs on the machine's real accounts: their notices (a login that has
   // expired, say) would land in the tests' stubs, so they stay off there.
   const testHost = context.extensionMode === vscode.ExtensionMode.Test;
-  const notifications = testHost ? new vscode.Disposable(() => undefined) : watchNotifications(context, refreshService, configuration, signIn);
+  const notifications = testHost ? new vscode.Disposable(() => undefined) : watchNotifications(shown, refreshService, configuration, signIn, signInReminders);
   if (testHost) {
     keepPickersOpenOnFocusLoss();
   }
@@ -160,7 +165,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     autoRefresh,
     logger,
     homeDir,
-    describeError: describeCliError,
     usageHistory,
     cli,
     cswapVersion,
@@ -182,6 +186,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     crossWindow,
     accountAdder,
     signIn,
+    signInReminders,
     notifications,
     cswapInstaller,
     usageHistory,
@@ -194,11 +199,12 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       }
       if (event.affectsConfiguration(`${CONFIG_SECTION}.cliPath`)) {
         resolver.invalidate();
+        versionRead = undefined;
         logger.info('cliPath setting changed; executable will be re-resolved.');
-        void refreshService.refresh({ trigger: 'configuration', requireFresh: true });
+        void refreshService.refresh({ requireFresh: true });
       }
     }),
-    ...registerCommands({ context, cli, resolver, refreshService, switchService, managementService, gate, configuration, accountsView, dashboard, autoSwitch, statusBar, updateCheck, projectAccounts, accountAdder, signIn, cswapVersion, cswapInstaller, usageHistory, homeDir }),
+    ...registerCommands({ context, cli, resolver, refreshService, switchService, managementService, gate, configuration, accountsView, dashboard, autoSwitch, statusBar, updateCheck, projectAccounts, accountAdder, signIn, signInReminders, cswapVersion, cswapInstaller, usageHistory, homeDir }),
   );
 
   return context.extensionMode === vscode.ExtensionMode.Test ? { refreshService, switchService, managementService, accountsView, dashboard, autoSwitch, statusBar, crossWindow, usageHistory, onDidShowPicker } : undefined;

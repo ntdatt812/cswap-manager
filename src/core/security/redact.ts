@@ -97,3 +97,13 @@ export function redactLine(input: string, which: 'first' | 'last', options: Reda
 export function neutralizeLinks(text: string): string {
   return text.replace(/\]\s*\(/g, ']\u200b(').replace(/\b(command|vscode|file|https?):/gi, '$1\u200b:');
 }
+
+/** Prevents account data from being interpreted as `$(icon)` syntax in status bar text. */
+export function sanitizeLabel(text: string): string {
+  return text.replace(/\$\(/g, '$​(');
+}
+
+/** Text with account data for a notification: it cannot add icons or links to it. */
+export function noticeText(text: string): string {
+  return neutralizeLinks(sanitizeLabel(text));
+}

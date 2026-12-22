@@ -1,5 +1,5 @@
 import type { Account, AccountUsage, AccountsSnapshot, UsageMetrics } from '../model/types';
-import { epochOf } from './format';
+import { epochOf } from '../model/time';
 
 /** A reset time that has passed: the stored figures describe the window that ended. */
 export function resetPassed(resetsAt: string | undefined, now: number): boolean {

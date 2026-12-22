@@ -4,9 +4,9 @@ import { remoteControlArgs, type CswapCli } from '../core/cli/cswapCli';
 import type { CachedExecutableResolver } from '../core/cli/executableResolver';
 import { mappingFor, ownMapping, type MappingEntry } from '../core/model/mappings';
 import type { Account } from '../core/model/types';
+import { accountAt } from '../core/model/reconcile';
 import { accountName, slotLabel } from '../core/presentation/accountTree';
-import { sanitizeLabel } from '../core/presentation/statusBar';
-import { neutralizeLinks } from '../core/security/redact';
+import { sanitizeLabel, noticeText } from '../core/security/redact';
 import type { OperationGate } from '../core/service/operationGate';
 import type { RefreshService } from '../core/service/refreshService';
 import type { Logger } from './logger';
@@ -142,9 +142,9 @@ export class ProjectAccounts {
     const text =
       slotToMap === undefined ? t('{0} no longer has its own account.', folder.name) : t('{0} now uses slot {1} for "Open Claude Code for this project".', folder.name, slotToMap);
     if (confirmed) {
-      void vscode.window.showInformationMessage(neutralizeLinks(sanitizeLabel(text)));
+      void vscode.window.showInformationMessage(noticeText(text));
     } else {
-      void vscode.window.showWarningMessage(neutralizeLinks(sanitizeLabel(`${text} ${t('Reading the mappings back shows something else; check with cswap map.')}`)));
+      void vscode.window.showWarningMessage(noticeText(`${text} ${t('Reading the mappings back shows something else; check with cswap map.')}`));
     }
   }
 
@@ -199,7 +199,7 @@ export class ProjectAccounts {
   }
 
   private account(slot: number): Account | undefined {
-    return this.deps.refreshService.getState().snapshot?.accounts.find((candidate) => candidate.slot === slot);
+    return accountAt(this.deps.refreshService.getState().snapshot, slot);
   }
 
   private async pickFolder(): Promise<vscode.WorkspaceFolder | undefined> {

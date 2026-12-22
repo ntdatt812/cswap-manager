@@ -162,7 +162,7 @@ describe('usage columns across plans', () => {
     const snapshot = buildSnapshot({ accounts: [max(1), ultra(2, 50)], warnings: [], activeAccountNumber: 1 }, undefined, NOW);
     const model = buildDashboardModel(
       { refreshing: false, snapshot, lastSuccessAt: NOW },
-      { ...options, freshness: { freshness: 'fresh' }, switching: false, describeError: (error) => error.message },
+      { ...options, freshness: { freshness: 'fresh' }, switching: false, describeError: (error) => error.kind },
     );
     const lines = model.rows.map((row) => row.usage.map((cell) => `${cell.label}${cell.absent === undefined ? '' : ' (absent)'}`));
     assert.deepEqual(lines, [

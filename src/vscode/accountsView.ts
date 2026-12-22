@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
-import type { CliError } from '../core/cli/cliErrors';
 import { identityOf } from '../core/model/accountPolicy';
+import { accountAt } from '../core/model/reconcile';
 import { previewMove, resolveDropTarget, type DropTarget, type PendingMove } from '../core/presentation/accountDrag';
 import { buildAccountNodes, describeView, type NodeModel } from '../core/presentation/accountTree';
 import { sortOrderLabel } from '../core/presentation/quickSettings';
@@ -11,7 +11,9 @@ import { AccountsTreeProvider } from './accountsTreeProvider';
 import type { AutoRefreshController } from './autoRefresh';
 import { CONFIG_SECTION, type ExtensionConfiguration } from './configuration';
 import { CLOCK_TICK_MS, presentationOptions, t } from './presentation';
+import { describeCliError } from './messages';
 import { showSaveFailed } from './settingErrors';
+import { Ticker } from './ticker';
 
 /** How long the slot numbers a move changed stay highlighted. */
 const MOVED_HIGHLIGHT_MS = 4000;
@@ -22,7 +24,6 @@ export interface AccountsViewDependencies {
   readonly refreshService: RefreshService;
   readonly configuration: ExtensionConfiguration;
   readonly autoRefresh: AutoRefreshController;
-  readonly describeError: (error: CliError) => string;
 }
 
 /** Owns the Accounts tree view: rendering, view states and filter state. */
@@ -31,7 +32,7 @@ export class AccountsView implements vscode.Disposable {
   private readonly treeView: vscode.TreeView<NodeModel>;
   private readonly disposables: vscode.Disposable[] = [];
   private filter: string | undefined;
-  private clock: ReturnType<typeof setInterval> | undefined;
+  private readonly clock = new Ticker(() => this.render(), CLOCK_TICK_MS);
   /** Accounts the last render listed (after the filter), for the header's filter message. */
   private visibleCount = 0;
   private progressDone: (() => void) | undefined;
@@ -49,6 +50,7 @@ export class AccountsView implements vscode.Disposable {
       dragAndDropController: new AccountsDragAndDrop((move) => this.drop(move)),
     });
     this.disposables.push(
+      this.clock,
       this.treeView,
       this.provider,
       deps.refreshService.onDidChange((state) => {
@@ -84,7 +86,6 @@ export class AccountsView implements vscode.Disposable {
   }
 
   dispose(): void {
-    this.stopClock();
     clearTimeout(this.movedTimer);
     this.progressDone?.();
     for (const disposable of this.disposables) {
@@ -98,7 +99,7 @@ export class AccountsView implements vscode.Disposable {
    */
   private async drop(move: { readonly slot: number; readonly target: DropTarget }): Promise<void> {
     const snapshot = this.deps.refreshService.getState().snapshot;
-    const dragged = snapshot?.accounts.find((account) => account.slot === move.slot);
+    const dragged = accountAt(snapshot, move.slot);
     const targetSlot = snapshot === undefined ? undefined : resolveDropTarget(move.slot, move.target, snapshot.accounts.map((account) => account.slot));
     if (dragged === undefined || targetSlot === undefined) {
       return;
@@ -153,18 +154,9 @@ export class AccountsView implements vscode.Disposable {
   private onVisibilityChanged(): void {
     const visible = this.treeView.visible;
     this.deps.autoRefresh.setConsumer('accountsView', visible);
+    this.clock.setRunning(visible);
     if (visible) {
-      this.clock ??= setInterval(() => this.render(), CLOCK_TICK_MS);
       this.render();
-    } else {
-      this.stopClock();
-    }
-  }
-
-  private stopClock(): void {
-    if (this.clock !== undefined) {
-      clearInterval(this.clock);
-      this.clock = undefined;
     }
   }
 
@@ -205,7 +197,7 @@ export class AccountsView implements vscode.Disposable {
 
   /** The view's description and message, which hold the countdown: cheap enough to run every second. */
   private renderHeader(): void {
-    const { refreshService, configuration, describeError, autoRefresh } = this.deps;
+    const { refreshService, configuration, autoRefresh } = this.deps;
     const state = refreshService.getState();
     const now = Date.now();
     const nextRefreshAt = autoRefresh.nextRefreshAt();
@@ -215,7 +207,7 @@ export class AccountsView implements vscode.Disposable {
       t,
       freshness: assessFreshness(state, now, configuration.staleAfterMs()),
       visibleCount: this.visibleCount,
-      describeError,
+      describeError: describeCliError,
       ...filter,
       ...(nextRefreshAt === undefined ? {} : { nextRefreshAt }),
     });

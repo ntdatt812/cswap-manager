@@ -16,17 +16,11 @@ function flaggedSlots(list: ListPayload): number[] {
 
 /**
  * `list --json` alone is sufficient when its `activeAccountNumber` and per-account `active` flags
- * agree on exactly one slot (or when there are no accounts at all). Otherwise `status --json` is
- * needed to resolve which account is active.
+ * agree on exactly one slot. Otherwise `status --json` is needed to resolve which account is
+ * active; with no accounts in cswap yet, it tells whether Claude Code is logged in to one to add.
  */
 export function needsStatusCheck(list: ListPayload): boolean {
-  if (list.accounts.length === 0) {
-    return false;
-  }
   const flagged = flaggedSlots(list);
-  if (list.activeAccountNumber === undefined) {
-    return true;
-  }
   return flagged.length !== 1 || flagged[0] !== list.activeAccountNumber;
 }
 
@@ -57,7 +51,7 @@ export function resolveActive(list: ListPayload, status?: StatusPayload): Active
   const listCandidates = uniqueDefined([list.activeAccountNumber, ...flagged]);
   const listSlot = listCandidates.length === 1 ? listCandidates[0] : undefined;
   const listConsistent =
-    listSlot !== undefined && flagged.length <= 1 && list.accounts.some((account) => account.slot === listSlot);
+    listSlot !== undefined && flagged.length <= 1 && accountAt(list, listSlot) !== undefined;
 
   if (status === undefined) {
     if (listCandidates.length === 0) {
@@ -78,7 +72,7 @@ export function resolveActive(list: ListPayload, status?: StatusPayload): Active
   }
 
   const statusSlot = active.slot;
-  const listAccount = list.accounts.find((account) => account.slot === statusSlot);
+  const listAccount = accountAt(list, statusSlot);
   const identityConfirmed = listAccount !== undefined && statusMatchesAccount(active, listAccount);
 
   if (listConsistent && listSlot === statusSlot && identityConfirmed) {
@@ -134,7 +128,10 @@ export function buildSnapshot(list: ListPayload, status: StatusPayload | undefin
   return snapshot;
 }
 
+export function accountAt(snapshot: Pick<AccountsSnapshot, 'accounts'> | undefined, slot: number | undefined): Account | undefined {
+  return slot === undefined ? undefined : snapshot?.accounts.find((account) => account.slot === slot);
+}
+
 export function activeAccount(snapshot: AccountsSnapshot): Account | undefined {
-  const slot = snapshot.active.slot;
-  return slot === undefined ? undefined : snapshot.accounts.find((account) => account.slot === slot);
+  return accountAt(snapshot, snapshot.active.slot);
 }

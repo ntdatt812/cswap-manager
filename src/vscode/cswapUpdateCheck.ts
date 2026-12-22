@@ -4,6 +4,7 @@ import type { CswapCli } from '../core/cli/cswapCli';
 import { describeInstallStep } from '../core/cli/cswapInstall';
 import {
   PYPI_URL,
+  TERMINAL_UPGRADE_TIMEOUT_MS,
   UPGRADE_MAX_OUTPUT_BYTES,
   UPGRADE_TIMEOUT_MS,
   decideUpdate,
@@ -36,12 +37,12 @@ const LAST_CHECK_KEY = 'cswapManager.cswapUpdate.lastCheck';
 const DISMISSED_KEY = 'cswapManager.cswapUpdate.dismissed';
 /** When a window started an upgrade (shared by the windows); cleared when it ends. */
 const RUNNING_KEY = 'cswapManager.cswapUpdate.running';
-/** Longer than an upgrade can take with its waits, so a window closed mid-way blocks others briefly. */
-const RUNNING_STALE_MS = 10 * 60_000;
 /** How long the upgrade waits for a switch or account change to finish. */
 const GATE_WAIT_MS = 60_000;
 /** How long it lets cswap commands already running finish before replacing cswap. */
 const DRAIN_MS = 60_000;
+/** Just longer than an upgrade can take with its waits; a window closed mid-way blocks updates in the others until then. */
+const RUNNING_STALE_MS = TERMINAL_UPGRADE_TIMEOUT_MS + GATE_WAIT_MS + DRAIN_MS + 60_000;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 /** One GET with a deadline for the whole request (the socket timeout alone only limits idle time). */
@@ -119,14 +120,14 @@ function exitCodeText(code: number | null): string {
   return code === null ? '?' : String(code);
 }
 
-function failureMessage(failure: UpgradeFailure, tool: UpgradeTool): string {
+function failureMessage(failure: UpgradeFailure, tool: UpgradeTool, timeoutMs = UPGRADE_TIMEOUT_MS): string {
   switch (failure.kind) {
     case 'exited':
       return failure.detail === undefined
         ? t('cswap was not updated: {0} exited with code {1}.', tool, exitCodeText(failure.exitCode))
         : t('cswap was not updated: {0} exited with code {1}: {2}', tool, exitCodeText(failure.exitCode), failure.detail);
     case 'timeout':
-      return t('cswap was not updated: {0} did not finish within {1} minutes and was stopped.', tool, UPGRADE_TIMEOUT_MS / 60_000);
+      return t('cswap was not updated: {0} did not finish within {1} minutes and was stopped.', tool, timeoutMs / 60_000);
     case 'not-started':
       return t('cswap was not updated: {0} could not be started.', tool);
     case 'output-limit':
@@ -341,7 +342,7 @@ export class CswapUpdateCheck {
     if (version !== undefined) {
       this.state = { ...this.state, current: version };
     }
-    void this.deps.refreshService.refresh({ trigger: 'configuration', requireFresh: true });
+    void this.deps.refreshService.refresh({ requireFresh: true });
     const outcome = verifyUpgrade(version, to);
     this.deps.logger.info(`cswap update: ${outcome.ok ? `cswap is now ${version?.text ?? '?'}` : `failed: ${describeUpgradeFailure(outcome.failure)}`}.`);
     return { outcome, ...(version === undefined ? {} : { version }) };
@@ -367,7 +368,7 @@ export class CswapUpdateCheck {
     view.terminal.show();
     view.writeLine(t('Cswap Manager runs: {0}', describeInstallStep(step)));
     const ran = await this.exclusive(
-      () => view.run(step.program, step.args, { cwd: this.deps.homeDir, env: upgradeEnvironment(process.env, process.platform) }),
+      () => view.run(step.program, step.args, { cwd: this.deps.homeDir, env: upgradeEnvironment(process.env, process.platform), timeoutMs: TERMINAL_UPGRADE_TIMEOUT_MS }),
       () => view.writeLine(t('Waiting for a switch or account change to finish…')),
     );
     switch (ran.kind) {
@@ -388,8 +389,8 @@ export class CswapUpdateCheck {
     if (end.kind === 'closed') {
       return;
     }
-    if (end.kind === 'not-started') {
-      view.writeLine(failureMessage({ kind: 'not-started' }, step.tool));
+    if (end.kind === 'not-started' || end.kind === 'timeout') {
+      view.writeLine(failureMessage({ kind: end.kind }, step.tool, TERMINAL_UPGRADE_TIMEOUT_MS));
       return;
     }
     if (end.code !== 0) {

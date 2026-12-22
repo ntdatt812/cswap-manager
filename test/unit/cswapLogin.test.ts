@@ -4,7 +4,7 @@ import { signInArgs } from '../../src/core/cli/cswapCli';
 import { parseCliVersion, supportsSignIn } from '../../src/core/cli/version';
 import { buildSnapshot } from '../../src/core/model/reconcile';
 import type { Account } from '../../src/core/model/types';
-import { canSignInAgain } from '../../src/core/presentation/accountActions';
+import { canSignInAgain } from '../../src/core/model/accountPolicy';
 import { accountLevel, buildAccountNodes, type TreeBuildOptions } from '../../src/core/presentation/accountTree';
 import { DEFAULT_THRESHOLDS } from '../../src/core/presentation/format';
 import { accountWithoutPassedResets, resetPassed, withoutPassedResets } from '../../src/core/presentation/passedResets';

@@ -68,7 +68,6 @@ export function supportsDesktopAndRemoteControl(version: CliVersion | undefined)
   return atLeast(version, 1, 5);
 }
 
-/** `cswap tokens` (token counts per account and prompt) and `list`'s `usableAt` came in 1.6. */
 /**
  * The installed cswap's version. `enough` is what the caller needs: a version known from an earlier
  * read is used only when it is enough, else cswap is asked again, since it may have been upgraded
@@ -76,6 +75,7 @@ export function supportsDesktopAndRemoteControl(version: CliVersion | undefined)
  */
 export type CswapVersionProvider = (enough: (version: CliVersion | undefined) => boolean) => Promise<CliVersion | undefined>;
 
+/** `cswap tokens` (token counts per account and prompt) and `list`'s `usableAt` came in 1.6. */
 export function supportsTokenCounts(version: CliVersion | undefined): boolean {
   return atLeast(version, 1, 6);
 }

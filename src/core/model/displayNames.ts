@@ -20,6 +20,10 @@ export function displayNameKey(account: Account): string | undefined {
   return createHash('sha256').update(`${identity.email}|${identity.organizationUuid ?? ''}`).digest('hex').slice(0, 16);
 }
 
+export function isDisplayNameKey(key: string): boolean {
+  return /^[0-9a-f]{16}$/.test(key);
+}
+
 /** Collapses whitespace, drops control characters and caps the length. */
 export function cleanDisplayName(input: string): string {
   return input

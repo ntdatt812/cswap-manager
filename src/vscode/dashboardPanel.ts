@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
-import type { HostToWebview } from '../shared/dashboardProtocol';
-import type { CliError } from '../core/cli/cliErrors';
+import type { HostToWebview, WebviewToHost } from '../shared/dashboardProtocol';
 import type { CswapCli } from '../core/cli/cswapCli';
 import { supportsTokenCounts, type CswapVersionProvider } from '../core/cli/version';
+import { accountAt } from '../core/model/reconcile';
 import { buildDashboardModel } from '../core/presentation/dashboard';
 import { buildTokenView, DEFAULT_TOKEN_HOURS, type TokenState } from '../core/presentation/tokenView';
 import { assessFreshness, type RefreshService } from '../core/service/refreshService';
@@ -18,7 +18,9 @@ import type { Logger } from './logger';
 import { currentLanguage, currentLocale } from './l10n';
 import { CLOCK_TICK_MS, presentationOptions, t } from './presentation';
 import { runAccountAction } from './manageFlow';
+import { describeCliError } from './messages';
 import { runSwitch } from './switchFlow';
+import { Ticker } from './ticker';
 import type { UsageHistoryStore } from './usageHistoryStore';
 
 export interface DashboardDependencies {
@@ -31,15 +33,13 @@ export interface DashboardDependencies {
   readonly autoRefresh: AutoRefreshController;
   readonly logger: Logger;
   readonly homeDir: string;
-  readonly describeError: (error: CliError) => string;
   /** Mode and cswap strategy for the overview card. */
   readonly autoSwitch: AutoSwitchService;
   /** Recorded readings for each account's "Last 7 days". */
   readonly usageHistory: UsageHistoryStore;
   /** `cswap tokens` for the token counts, read when asked for. */
-  readonly cli?: Pick<CswapCli, 'tokenCounts'>;
-  /** The installed cswap's version, when it can be read. */
-  readonly cswapVersion?: CswapVersionProvider;
+  readonly cli: Pick<CswapCli, 'tokenCounts'>;
+  readonly cswapVersion: CswapVersionProvider;
 }
 
 function escapeAttribute(value: string): string {
@@ -75,32 +75,64 @@ export function dashboardHtml(webview: vscode.Webview, extensionUri: vscode.Uri,
 </html>`;
 }
 
+/** The requests that only run a command. The page names a request; which command it runs is decided here. */
+const COMMAND_OF: Partial<Record<WebviewToHost['type'], string>> = {
+  openSettings: 'cswapManager.quickSettings',
+  openAutoSwitch: 'cswapManager.autoSwitch',
+  showDiagnostics: 'cswapManager.showDiagnostics',
+  signInAgain: 'cswapManager.signInExpired',
+  updateCswap: 'cswapManager.checkCswapUpdate',
+};
+
+const VIEW_TYPE = 'cswapManager.dashboard';
+
+/** How long VS Code gets to hand over a tab it kept before the tab counts as left behind. */
+const HAND_OVER_MS = 2000;
+
+/** Dashboard tabs in this window. VS Code prefixes the view type of a tab's webview. */
+function dashboardTabs(): vscode.Tab[] {
+  return vscode.window.tabGroups.all
+    .flatMap((group) => group.tabs)
+    .filter((tab) => tab.input instanceof vscode.TabInputWebview && (tab.input.viewType === VIEW_TYPE || tab.input.viewType.endsWith(`-${VIEW_TYPE}`)));
+}
+
 /** Singleton dashboard panel: posts host-built state and handles allow-listed webview requests. */
 export class DashboardController implements vscode.Disposable {
   private panel: vscode.WebviewPanel | undefined;
   private panelDisposables: vscode.Disposable[] = [];
   private readonly disposables: vscode.Disposable[] = [];
-  private clock: ReturnType<typeof setInterval> | undefined;
+  private readonly clock = new Ticker(() => this.postState(), CLOCK_TICK_MS);
+  private pendingPost: ReturnType<typeof setTimeout> | undefined;
   private pendingSelection: number | undefined;
   /** Kept while VS Code runs: reading the logs again is a button away. */
   private tokens: TokenState = { kind: 'idle', hours: DEFAULT_TOKEN_HOURS };
   /** Stops a token read (cswap scans every log of the period) when the panel closes. */
   private tokensRead: AbortController | undefined;
+  private handOver: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly deps: DashboardDependencies) {
     this.disposables.push(
-      deps.refreshService.onDidChange(() => this.postState()),
-      deps.switchService.onDidChangeSwitching(() => this.postState()),
-      deps.gate.onDidChange(() => this.postState()),
-      deps.autoSwitch.onDidChange(() => this.postState()),
-      deps.autoRefresh.onDidChangeSchedule(() => this.postState()),
-      deps.usageHistory.onDidChange(() => this.postState()),
+      deps.refreshService.onDidChange(() => this.schedulePost()),
+      deps.switchService.onDidChangeSwitching(() => this.schedulePost()),
+      deps.gate.onDidChange(() => this.schedulePost()),
+      deps.autoSwitch.onDidChange(() => this.schedulePost()),
+      deps.autoRefresh.onDidChangeSchedule(() => this.schedulePost()),
+      deps.usageHistory.onDidChange(() => this.schedulePost()),
       vscode.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration(CONFIG_SECTION)) {
-          this.postState();
+          this.schedulePost();
         }
       }),
+      // After a window reload VS Code brings the tab back and asks for its content.
+      vscode.window.registerWebviewPanelSerializer(VIEW_TYPE, {
+        deserializeWebviewPanel: (panel) => {
+          this.restore(panel);
+          return Promise.resolve();
+        },
+      }),
+      vscode.window.tabGroups.onDidChangeTabs(() => this.replaceLeftBehind()),
     );
+    this.replaceLeftBehind();
   }
 
   isOpen(): boolean {
@@ -120,12 +152,60 @@ export class DashboardController implements vscode.Disposable {
       }
       return;
     }
-    const panel = vscode.window.createWebviewPanel('cswapManager.dashboard', t('Cswap Dashboard'), vscode.ViewColumn.Active, {
+    this.open({ viewColumn: vscode.ViewColumn.Active });
+  }
+
+  /** A new panel. It takes the place of a tab that is there without one: not shown yet, or left behind. */
+  private open(where: { readonly viewColumn: vscode.ViewColumn; readonly preserveFocus?: boolean }): void {
+    const leftover = dashboardTabs();
+    this.adopt(vscode.window.createWebviewPanel(VIEW_TYPE, t('Cswap Dashboard'), where, { ...this.webviewOptions(), retainContextWhenHidden: false }));
+    if (leftover.length > 0) {
+      void vscode.window.tabGroups.close(leftover, true);
+    }
+  }
+
+  /**
+   * VS Code hands a tab over after a window reload, but not after **Restart Extensions**, as for an
+   * extension update: the tab stays, and nothing answers its page any more. One in view that has not
+   * been handed over in time is therefore replaced where it is.
+   */
+  private replaceLeftBehind(): void {
+    const inView = () => dashboardTabs().find((tab) => tab.isActive);
+    if (this.panel !== undefined || this.handOver !== undefined || inView() === undefined) {
+      return;
+    }
+    this.handOver = setTimeout(() => {
+      this.handOver = undefined;
+      const tab = inView();
+      if (this.panel === undefined && tab !== undefined) {
+        this.open({ viewColumn: tab.group.viewColumn, preserveFocus: true });
+      }
+    }, HAND_OVER_MS);
+  }
+
+  /**
+   * Fills a tab VS Code brought back. Its options are set again, because an update moves the
+   * extension to another folder and the old one may no longer be read from. The page keeps its own
+   * selection, sort order and open sections (`setState`).
+   */
+  private restore(panel: vscode.WebviewPanel): void {
+    if (this.panel !== undefined) {
+      panel.dispose();
+      return;
+    }
+    panel.webview.options = this.webviewOptions();
+    this.adopt(panel);
+  }
+
+  private webviewOptions(): vscode.WebviewOptions {
+    return {
       enableScripts: true,
       enableCommandUris: false,
-      retainContextWhenHidden: false,
       localResourceRoots: [vscode.Uri.joinPath(this.deps.extensionUri, 'dist', 'webview'), vscode.Uri.joinPath(this.deps.extensionUri, 'media')],
-    });
+    };
+  }
+
+  private adopt(panel: vscode.WebviewPanel): void {
     panel.iconPath = vscode.Uri.joinPath(this.deps.extensionUri, 'resources', 'cswap.svg');
     panel.webview.html = dashboardHtml(panel.webview, this.deps.extensionUri, randomBytes(16).toString('base64'), currentLanguage());
     this.panel = panel;
@@ -150,52 +230,48 @@ export class DashboardController implements vscode.Disposable {
         this.flushSelection();
         return true;
       case 'refresh':
-        void this.deps.refreshService.refresh({ trigger: 'manual' });
+        void this.deps.refreshService.refresh();
         return true;
-      case 'switchToAccount': {
-        const known = this.deps.refreshService.getState().snapshot?.accounts.some((account) => account.slot === message.slot) === true;
-        if (!known) {
+      case 'switchToAccount':
+        if (!this.isKnownSlot(message.slot)) {
           this.deps.logger.warn('Ignored a dashboard switch request for an unknown slot.');
           return false;
         }
-        void runSwitch(this.switchFlowDeps(), { kind: 'slot', slot: message.slot });
+        void runSwitch(this.deps, { kind: 'slot', slot: message.slot });
         return true;
-      }
       case 'switchStrategy':
-        void runSwitch(this.switchFlowDeps(), { kind: 'strategy', strategy: message.strategy });
+        void runSwitch(this.deps, { kind: 'strategy', strategy: message.strategy });
         return true;
-      case 'manageAccount': {
-        const known = this.deps.refreshService.getState().snapshot?.accounts.some((account) => account.slot === message.slot) === true;
-        if (!known) {
+      case 'manageAccount':
+        if (!this.isKnownSlot(message.slot)) {
           this.deps.logger.warn('Ignored a dashboard account action for an unknown slot.');
           return false;
         }
-        const { refreshService, managementService, gate, configuration, homeDir } = this.deps;
-        void runAccountAction({ refreshService, managementService, gate, configuration, homeDir }, message.action, message.slot);
-        return true;
-      }
-      case 'openSettings':
-        await vscode.commands.executeCommand('cswapManager.quickSettings');
-        return true;
-      case 'openAutoSwitch':
-        await vscode.commands.executeCommand('cswapManager.autoSwitch');
-        return true;
-      case 'showDiagnostics':
-        await vscode.commands.executeCommand('cswapManager.showDiagnostics');
+        void runAccountAction(this.deps, message.action, message.slot);
         return true;
       case 'loadTokens':
         void this.loadTokens(message.hours);
         return true;
-      case 'updateCswap':
-        await vscode.commands.executeCommand('cswapManager.checkCswapUpdate');
+      default: {
+        const command = COMMAND_OF[message.type];
+        if (command === undefined) {
+          return false;
+        }
+        await vscode.commands.executeCommand(command);
         return true;
+      }
     }
+  }
+
+  private isKnownSlot(slot: number): boolean {
+    const { snapshot } = this.deps.refreshService.getState();
+    return snapshot !== undefined && accountAt(snapshot, slot) !== undefined;
   }
 
   /** `cswap tokens --json` for the period; one read at a time. */
   private async loadTokens(hours: number): Promise<void> {
     const { cli, cswapVersion } = this.deps;
-    if (this.tokens.kind === 'loading' || cli === undefined || cswapVersion === undefined) {
+    if (this.tokens.kind === 'loading') {
       return;
     }
     // Marked as loading before the first await, so a second click meanwhile is ignored.
@@ -213,7 +289,7 @@ export class DashboardController implements vscode.Disposable {
         const outcome = await cli.tokenCounts(hours, read.signal);
         next = outcome.ok
           ? { kind: 'ready', hours, report: outcome.value, readAt: Date.now() }
-          : { kind: 'error', hours, message: this.deps.describeError(outcome.error) };
+          : { kind: 'error', hours, message: describeCliError(outcome.error) };
       }
     } catch {
       next = { kind: 'error', hours, message: t('Token counts could not be read.') };
@@ -230,6 +306,7 @@ export class DashboardController implements vscode.Disposable {
   }
 
   dispose(): void {
+    clearTimeout(this.handOver);
     this.panel?.dispose();
     this.onPanelDisposed();
     for (const disposable of this.disposables) {
@@ -237,20 +314,12 @@ export class DashboardController implements vscode.Disposable {
     }
   }
 
-  private switchFlowDeps() {
-    const { refreshService, switchService, configuration, homeDir, autoSwitch } = this.deps;
-    return { refreshService, switchService, configuration, homeDir, sessionsCarryOn: () => autoSwitch.getState().rules?.disableAccountDialog };
-  }
-
   private onVisibilityChanged(): void {
     const visible = this.panel?.visible === true;
     this.deps.autoRefresh.setConsumer('dashboard', visible);
+    this.clock.setRunning(visible);
     if (visible) {
-      this.clock ??= setInterval(() => this.postState(), CLOCK_TICK_MS);
       this.postState();
-    } else if (this.clock !== undefined) {
-      clearInterval(this.clock);
-      this.clock = undefined;
     }
   }
 
@@ -260,16 +329,13 @@ export class DashboardController implements vscode.Disposable {
       this.tokensRead = undefined;
       this.tokens = { kind: 'idle', hours: this.tokens.hours };
     }
-    if (this.clock !== undefined) {
-      clearInterval(this.clock);
-      this.clock = undefined;
-    }
     for (const disposable of this.panelDisposables) {
       disposable.dispose();
     }
     this.panelDisposables = [];
     this.panel = undefined;
-    this.deps.autoRefresh.setConsumer('dashboard', false);
+    this.cancelPendingPost();
+    this.onVisibilityChanged();
   }
 
   private post(message: HostToWebview): void {
@@ -278,16 +344,31 @@ export class DashboardController implements vscode.Disposable {
 
   private flushSelection(): void {
     if (this.pendingSelection !== undefined && this.panel !== undefined) {
+      if (this.pendingPost !== undefined) {
+        // The page must know the account before it can select it.
+        this.postState();
+      }
       this.post({ type: 'select', slot: this.pendingSelection });
       this.pendingSelection = undefined;
     }
   }
 
+  /** One change often comes as several events in a row; the page is drawn once for all of them. */
+  private schedulePost(): void {
+    this.pendingPost ??= setTimeout(() => this.postState(), 0);
+  }
+
+  private cancelPendingPost(): void {
+    clearTimeout(this.pendingPost);
+    this.pendingPost = undefined;
+  }
+
   private postState(): void {
+    this.cancelPendingPost();
     if (this.panel === undefined || !this.panel.visible) {
       return;
     }
-    const { refreshService, switchService, configuration, describeError } = this.deps;
+    const { refreshService, switchService, configuration } = this.deps;
     const state = refreshService.getState();
     const options = presentationOptions(configuration);
     const auto = this.deps.autoSwitch.getState();
@@ -298,7 +379,7 @@ export class DashboardController implements vscode.Disposable {
       ...options,
       freshness: assessFreshness(state, options.now, configuration.staleAfterMs()),
       switching: switchService.isSwitching() || this.deps.gate.isBusy(),
-      describeError,
+      describeError: describeCliError,
       autoSwitch: { mode: configuration.autoSwitchMode(), strategy: auto.rules?.strategy },
       formatDecimal: (value) => value.toLocaleString(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
       ...(nextRefreshAt === undefined ? {} : { nextRefreshAt }),
@@ -306,7 +387,6 @@ export class DashboardController implements vscode.Disposable {
     });
     // Keep the tab title in the chosen language after a language change.
     this.panel.title = t('Cswap Dashboard');
-    const tokens = this.deps.cli === undefined ? undefined : buildTokenView(this.tokens, state.snapshot, options);
-    this.post({ type: 'state', model: tokens === undefined ? model : { ...model, tokens } });
+    this.post({ type: 'state', model: { ...model, tokens: buildTokenView(this.tokens, state.snapshot, options) } });
   }
 }

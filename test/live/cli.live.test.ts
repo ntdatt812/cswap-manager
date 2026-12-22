@@ -31,7 +31,7 @@ describe('live cswap CLI (read-only)', () => {
 
   it('reads and normalizes list --json and status --json via the refresh service', async () => {
     const service = new RefreshService({ cli });
-    const result = await service.refresh({ trigger: 'manual', verifyActive: true });
+    const result = await service.refresh({ verifyActive: true });
     assert.ok(result.ok, result.ok ? '' : result.error.kind);
     const { snapshot } = result;
     assert.ok(snapshot.accounts.length > 0);

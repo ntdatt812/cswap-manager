@@ -153,11 +153,11 @@ function readPrompt(raw: unknown): TokenPrompt | undefined {
 export function parseTokenReport(stdout: string): ParseResult<TokenReport> {
   const document = parseJsonDocument(stdout);
   if (!document.ok) {
-    return { ok: false, reason: 'invalid-json', message: 'cswap tokens did not print JSON.' };
+    return { ok: false, reason: 'invalid-json' };
   }
   const root = document.value;
   if (!isRecord(root) || !isRecord(root['totals']) || !Array.isArray(root['prompts'])) {
-    return { ok: false, reason: 'unexpected-shape', message: 'Unrecognized cswap tokens output.' };
+    return { ok: false, reason: 'unexpected-shape' };
   }
   const hours = typeof root['hours'] === 'number' && Number.isFinite(root['hours']) ? root['hours'] : 0;
   return {

@@ -3,14 +3,14 @@ import * as vscode from 'vscode';
 import type { CliOutcome, CswapCli } from '../core/cli/cswapCli';
 import type { ExportResult } from '../core/cli/transfer';
 import { slotLabel } from '../core/presentation/accountTree';
-import { sanitizeLabel } from '../core/presentation/statusBar';
-import { neutralizeLinks } from '../core/security/redact';
+import { neutralizeLinks, sanitizeLabel, noticeText } from '../core/security/redact';
 import type { OperationGate } from '../core/service/operationGate';
 import { sameAccountsAt } from '../core/service/managementService';
 import type { RefreshService } from '../core/service/refreshService';
 import { confirm } from './confirm';
 import { errorReason, showBusy, showCliFailure } from './messages';
 import { t } from './presentation';
+import { accountAt } from '../core/model/reconcile';
 
 export interface TransferDependencies {
   readonly cli: CswapCli;
@@ -107,7 +107,7 @@ async function runGated<T, R extends string = never>(
  */
 export async function exportAccounts(deps: TransferDependencies, slot?: number): Promise<void> {
   const confirmedWith = deps.refreshService.getState().snapshot;
-  const account = slot === undefined ? undefined : confirmedWith?.accounts.find((candidate) => candidate.slot === slot);
+  const account = slot === undefined ? undefined : accountAt(confirmedWith, slot);
   if (slot !== undefined && (confirmedWith === undefined || account === undefined)) {
     return;
   }
@@ -136,7 +136,7 @@ export async function exportAccounts(deps: TransferDependencies, slot?: number):
     // The dialogs can stay open for long: a single account is exported only if its slot still
     // holds the account the user confirmed.
     if (slot !== undefined && confirmedWith !== undefined) {
-      const fresh = await deps.refreshService.refresh({ trigger: 'manual', requireFresh: true });
+      const fresh = await deps.refreshService.refresh({ requireFresh: true });
       if (!fresh.ok) {
         return { ok: false as const, error: fresh.error, meta: { command: 'list' as const } };
       }
@@ -158,7 +158,7 @@ export async function exportAccounts(deps: TransferDependencies, slot?: number):
     ...(result.skipped > 0 ? [t('{0} account(s) were left out: cswap has no stored login for them.', result.skipped)] : []),
   ].join(' ');
   const reveal = t('Show File');
-  void vscode.window.showInformationMessage(neutralizeLinks(sanitizeLabel(text)), reveal).then((choice) => {
+  void vscode.window.showInformationMessage(noticeText(text), reveal).then((choice) => {
     if (choice === reveal) {
       void vscode.commands.executeCommand('revealFileInOS', file.uri);
     }
@@ -195,7 +195,7 @@ export async function importAccounts(deps: TransferDependencies): Promise<void> 
   if (result === undefined) {
     return;
   }
-  void deps.refreshService.refresh({ trigger: 'manual', requireFresh: true, verifyActive: true });
+  void deps.refreshService.refresh({ requireFresh: true, verifyActive: true });
   const { imported, overwritten, replaced, skipped, liveSlot } = result;
   const text = [
     t('Import finished: {0} added, {1} replaced, {2} left as they were.', imported, overwritten + replaced, skipped),
@@ -261,6 +261,6 @@ export async function importUsage(deps: TransferDependencies): Promise<void> {
   if (result === undefined) {
     return;
   }
-  void deps.refreshService.refresh({ trigger: 'manual', requireFresh: true });
+  void deps.refreshService.refresh({ requireFresh: true });
   void vscode.window.showInformationMessage(t('Usage readings: {0} used, {1} kept (this computer had newer ones), {2} skipped.', result.adopted, result.kept, result.skipped));
 }

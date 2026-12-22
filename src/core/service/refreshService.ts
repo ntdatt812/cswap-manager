@@ -9,10 +9,7 @@ export interface AccountsCli {
   status(signal?: AbortSignal): Promise<CliOutcome<StatusPayload>>;
 }
 
-export type RefreshTrigger = 'manual' | 'activation' | 'interval' | 'view-visible' | 'post-switch' | 'configuration' | 'external';
-
 export interface RefreshRequest {
-  readonly trigger: RefreshTrigger;
   /** Also run `status --json` to confirm the active account (e.g. after switching). */
   readonly verifyActive?: boolean;
   /**
@@ -119,7 +116,7 @@ export class RefreshService implements Disposable {
     return this.options.decorate === undefined ? snapshot : this.options.decorate(snapshot);
   }
 
-  refresh(request: RefreshRequest): Promise<RefreshResult> {
+  refresh(request: RefreshRequest = {}): Promise<RefreshResult> {
     if (this.disposed) {
       return Promise.resolve(this.cancelledResult());
     }

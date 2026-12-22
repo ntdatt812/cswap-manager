@@ -2,31 +2,13 @@ import type { CliError } from '../cli/cliErrors';
 import { accountContextValue } from './accountActions';
 import { TESTED_SCHEMA_VERSIONS } from '../model/parsers';
 import type { Account, AccountsSnapshot, UsageMetrics, UsageWindow } from '../model/types';
+import { epochOf } from '../model/time';
 import type { AccountsState, FreshnessAssessment } from '../service/refreshService';
-import {
-  alignedDuration,
-  availability,
-  compactDuration,
-  epochOf,
-  formatPercent,
-  NO_WINDOW,
-  padDigits,
-  percentDigits,
-  matchesFilter,
-  sortAccounts,
-  usageAgeMs,
-  usageBar,
-  usageLevel,
-  windowLabel,
-  worstLevel,
-  type SortOrder,
-  type UsageLevel,
-  type UsageThresholds,
-  type BarStyle,
-} from './format';
+import { alignedDuration, availability, compactDuration, formatPercent, futureResets, NO_WINDOW, padDigits, percentDigits, planLimits, matchesFilter, sortAccounts, usageAgeMs, usageBar, usageLevel, windowLabel, worstLevel, planWindows, type SortOrder, type UsageLevel, type UsageThresholds, type BarStyle } from './format';
 import { countdownText } from '../../shared/countdown';
-import { reportedWindowKeys } from './limits';
+import { reportedWindowKeys, planName } from './limits';
 import { resetPassed, withoutPassedResets } from './passedResets';
+import { usageStatusText } from './usageStatus';
 
 /** Localization hook: `{0}`-style placeholders, as in `vscode.l10n.t`. */
 export type Translate = (message: string, ...args: Array<string | number | boolean>) => string;
@@ -149,13 +131,12 @@ export function hasCustomName(account: Account): boolean {
   return account.displayName !== undefined || account.alias !== undefined;
 }
 
-export function hasUnavailableUsage(account: Account): boolean {
+export function hasUnavailableUsage(account: Account): account is Account & { readonly usageStatus: string } {
   return account.usageStatus !== undefined && account.usageStatus.toLowerCase() !== 'ok';
 }
 
 export function accountLevel(account: Account, thresholds: UsageThresholds): UsageLevel {
-  const metrics: UsageMetrics[] = [...(account.usage?.windows ?? []), ...(account.usage?.scoped ?? [])];
-  return worstLevel(metrics.map((entry) => usageLevel(entry.pct, thresholds)));
+  return worstLevel(planLimits(account).map((entry) => usageLevel(entry.pct, thresholds)));
 }
 
 function resetText(resetsAt: string | undefined, options: PresentationOptions): string | undefined {
@@ -187,7 +168,7 @@ function metricsDescription(metrics: UsageMetrics, options: PresentationOptions)
 }
 
 /** A tooltip row for a usage window or scope: its bar (icons where the style needs them), percent and reset. */
-export function metricsRow(label: string, metrics: UsageMetrics, options: PresentationOptions): TooltipRow {
+function metricsRow(label: string, metrics: UsageMetrics, options: PresentationOptions): TooltipRow {
   if (metrics.pct === undefined) {
     return { label, value: metricsDescription(metrics, options) };
   }
@@ -199,9 +180,18 @@ export function metricsRow(label: string, metrics: UsageMetrics, options: Presen
   };
 }
 
-function metricsRows(metrics: UsageMetrics, options: PresentationOptions): TooltipRow[] {
+/** A tooltip row for each usage window and per-model limit cswap reports. */
+export function usageRows(account: Account, options: PresentationOptions): TooltipRow[] {
+  return [
+    ...(account.usage?.windows ?? []).map((window) => metricsRow(windowLabel(window.key), window, options)),
+    ...(account.usage?.scoped ?? []).map((scope) => metricsRow(scope.name, scope, options)),
+  ];
+}
+
+/** What cswap reports about the pace of a window: the even pace, and when it runs out at the current one. */
+export function paceRows(metrics: UsageMetrics, options: PresentationOptions): TooltipRow[] {
   const { t } = options;
-  const rows: TooltipRow[] = [{ label: t('Used'), value: percentText(metrics.pct, t) }];
+  const rows: TooltipRow[] = [];
   if (metrics.expectedPct !== undefined) {
     rows.push({ label: t('Even pace by now'), value: formatPercent(metrics.expectedPct) });
   }
@@ -215,6 +205,12 @@ function metricsRows(metrics: UsageMetrics, options: PresentationOptions): Toolt
   if (metrics.willLastToReset !== undefined) {
     rows.push({ label: t('Lasts until reset'), value: metrics.willLastToReset ? t('yes') : t('no') });
   }
+  return rows;
+}
+
+function metricsRows(metrics: UsageMetrics, options: PresentationOptions): TooltipRow[] {
+  const { t } = options;
+  const rows: TooltipRow[] = [{ label: t('Used'), value: percentText(metrics.pct, t) }, ...paceRows(metrics, options)];
   const reset = epochOf(metrics.resetsAt);
   if (reset !== undefined) {
     rows.push({ label: t('Resets'), value: `${options.formatDateTime(reset)} (${resetText(metrics.resetsAt, options) ?? ''})` });
@@ -339,7 +335,7 @@ function accountChildren(account: Account, snapshot: AccountsSnapshot, options: 
   });
 
   if (hasUnavailableUsage(account)) {
-    children.push(detailNode(`${base}:usageStatus`, t('Usage status'), account.usageStatus ?? '', { id: 'warning', color: 'charts.yellow' }, slot));
+    children.push(detailNode(`${base}:usageStatus`, t('Usage status'), usageStatusText(account.usageStatus, t), { id: 'warning', color: 'charts.yellow' }, slot));
   } else if (account.usage === undefined) {
     children.push(detailNode(`${base}:usageStatus`, t('Usage'), t('not reported by cswap'), { id: 'question' }, slot));
   }
@@ -376,7 +372,7 @@ function accountChildren(account: Account, snapshot: AccountsSnapshot, options: 
   return children;
 }
 
-function accountIcon(account: Account, isActive: boolean, level: UsageLevel): IconSpec {
+export function accountIcon(account: Account, isActive: boolean, level: UsageLevel): IconSpec {
   if (isActive) {
     return { id: 'pass-filled', color: LEVEL_COLOR[level] ?? 'charts.green' };
   }
@@ -403,7 +399,7 @@ export interface UsageColumnsStyle {
 
 /**
  * The aligned part of an account row (sidebar and switch picker): each window's percentage, then
- * the time to the first window's reset while it is ahead.
+ * the time to the first window's reset; when that one has passed, to the next window's.
  */
 export function usageColumnsText(account: Account, options: PresentationOptions, columns: RowColumns, style: UsageColumnsStyle = {}): string[] {
   const windows = account.usage?.windows ?? [];
@@ -415,8 +411,8 @@ export function usageColumnsText(account: Account, options: PresentationOptions,
     const value = window === undefined ? padDigits(`${NO_WINDOW}%`, columns.percentDigits) : alignedPercent(window.pct, columns);
     return [style.label?.(label) ?? label, style.bar?.(window ?? { key }), value].filter((piece) => piece !== undefined).join(' ');
   });
-  const firstReset = windows.map((window) => epochOf(window.resetsAt)).find((epoch) => epoch !== undefined);
-  if (firstReset !== undefined && firstReset > options.now) {
+  const [firstReset] = futureResets(planWindows(account.usage), options.now);
+  if (firstReset !== undefined) {
     parts.push(`↻ ${alignedDuration(firstReset - options.now)}`);
   }
   return parts;
@@ -429,12 +425,12 @@ function accountDescription(account: Account, options: PresentationOptions): str
   if (account.disabled === true) {
     parts.push(t('disabled'));
   }
-  const planLabel = account.plan?.displayName ?? account.plan?.label;
+  const planLabel = planName(account);
   if (planLabel !== undefined) {
     parts.push(planLabel);
   }
   if (hasUnavailableUsage(account)) {
-    parts.push(t('usage {0}', account.usageStatus ?? ''));
+    parts.push(usageStatusText(account.usageStatus, t));
   } else if (account.usage === undefined) {
     parts.push(t('usage unknown'));
   }
@@ -462,14 +458,9 @@ function accountTooltip(account: Account, isActive: boolean, snapshot: AccountsS
     rows.push({ label: t('Plan'), value: account.plan?.tier ? `${plan} (${account.plan.tier})` : plan });
   }
   if (account.usageStatus !== undefined) {
-    rows.push({ label: t('Usage status'), value: account.usageStatus });
+    rows.push({ label: t('Usage status'), value: usageStatusText(account.usageStatus, t) });
   }
-  for (const window of account.usage?.windows ?? []) {
-    rows.push(metricsRow(windowLabel(window.key), window, options));
-  }
-  for (const scope of account.usage?.scoped ?? []) {
-    rows.push(metricsRow(scope.name, scope, options));
-  }
+  rows.push(...usageRows(account, options));
   const usableAt = usableAgainAt(account, options.now);
   if (usableAt !== undefined) {
     rows.push({ label: t('Usable again'), value: usableAgainText(usableAt, options) });
@@ -527,14 +518,15 @@ export function buildAccountNode(
   };
 }
 
-export function visibleAccounts(snapshot: AccountsSnapshot, sortOrder: SortOrder, filter: string | undefined): Account[] {
-  const filtered = filter ? snapshot.accounts.filter((account) => matchesFilter(account, filter)) : snapshot.accounts;
-  return sortAccounts(filtered, sortOrder);
+function visibleAccounts(snapshot: AccountsSnapshot, { sortOrder, filter, now, t }: TreeBuildOptions): Account[] {
+  const statusText = (account: Account) => (account.usageStatus === undefined ? undefined : usageStatusText(account.usageStatus, t));
+  const filtered = filter ? snapshot.accounts.filter((account) => matchesFilter(account, filter, statusText(account))) : snapshot.accounts;
+  return sortAccounts(filtered, sortOrder, now);
 }
 
 export function buildAccountNodes(read: AccountsSnapshot, options: TreeBuildOptions): NodeModel[] {
   const snapshot = withoutPassedResets(read, options.now);
-  const accounts = visibleAccounts(snapshot, options.sortOrder, options.filter);
+  const accounts = visibleAccounts(snapshot, options);
   const columns = rowColumns(accounts);
   return accounts.map((account) => buildAccountNode(account, snapshot, options, columns));
 }

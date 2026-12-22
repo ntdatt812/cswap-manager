@@ -1,4 +1,5 @@
-import type { Account, UsageMetrics } from '../model/types';
+import type { Account, AccountUsage, UsageMetrics, UsageWindow } from '../model/types';
+import { epochOf } from '../model/time';
 import type { Translate } from './accountTree';
 
 export type UsageLevel = 'unknown' | 'normal' | 'warning' | 'critical';
@@ -17,7 +18,7 @@ export function isSortOrder(value: unknown): value is SortOrder {
   return typeof value === 'string' && (SORT_ORDERS as readonly string[]).includes(value);
 }
 
-function clamp(value: number, min: number, max: number): number {
+export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
@@ -216,37 +217,61 @@ export function windowInWords(key: string, t: Translate): string {
   }
 }
 
-export function epochOf(iso: string | undefined): number | undefined {
-  if (iso === undefined) {
-    return undefined;
-  }
-  const value = Date.parse(iso);
-  return Number.isNaN(value) ? undefined : value;
+/** Extra-usage money (pay as you go): shown like a window, but no limit of the plan. */
+const SPEND_WINDOW = 'spend';
+
+/** The account-wide windows that are limits of the plan, as cswap counts them (`oauth.relevant_windows`). */
+export function planWindows(usage: AccountUsage | undefined): readonly UsageWindow[] {
+  return (usage?.windows ?? []).filter((window) => window.key !== SPEND_WINDOW);
 }
 
-function allMetrics(account: Account): UsageMetrics[] {
-  return [...(account.usage?.windows ?? []), ...(account.usage?.scoped ?? [])];
+/** Every limit of the plan: the account-wide windows and the per-model ones. */
+export function planLimits(account: Account): UsageMetrics[] {
+  return [...planWindows(account.usage), ...(account.usage?.scoped ?? [])];
+}
+
+/** The window that limits the account: the fullest one with a known percentage. */
+export function fullestWindow(account: Account): UsageWindow | undefined {
+  return planWindows(account.usage)
+    .filter((window) => window.pct !== undefined)
+    .reduce<UsageWindow | undefined>((fullest, window) => (fullest === undefined || (window.pct ?? 0) > (fullest.pct ?? 0) ? window : fullest), undefined);
 }
 
 export function maxUsagePct(account: Account): number | undefined {
-  const values = allMetrics(account)
+  const values = planLimits(account)
     .map((metrics) => metrics.pct)
     .filter((pct): pct is number => pct !== undefined);
   return values.length === 0 ? undefined : Math.max(...values);
 }
 
-export function soonestReset(account: Account): number | undefined {
-  const values = allMetrics(account)
-    .map((metrics) => epochOf(metrics.resetsAt))
-    .filter((epoch): epoch is number => epoch !== undefined);
-  return values.length === 0 ? undefined : Math.min(...values);
+/** The reset times still ahead; one that has passed says nothing about the window that runs now. */
+export function futureResets(metrics: readonly UsageMetrics[], now: number): number[] {
+  return metrics.map((entry) => epochOf(entry.resetsAt)).filter((epoch): epoch is number => epoch !== undefined && epoch > now);
+}
+
+export function soonestReset(account: Account, now: number): number | undefined {
+  const resets = futureResets(planLimits(account), now);
+  return resets.length === 0 ? undefined : Math.min(...resets);
+}
+
+/**
+ * The windows that say whether the account can serve requests: the plan's, without those that have no
+ * figure, unless the reset has passed. A setup-token reading (`headers`) without the weekly window
+ * proves nothing about the limits, so none of its windows counts.
+ */
+function limitWindows(usage: AccountUsage | undefined, now: number): readonly UsageWindow[] {
+  if (usage === undefined || (usage.source === 'headers' && !usage.windows.some((window) => window.key === WEEKLY_WINDOW))) {
+    return [];
+  }
+  return planWindows(usage).filter((window) => window.pct !== undefined || (epochOf(window.resetsAt) ?? Infinity) <= now);
 }
 
 /**
  * Whether an account can serve requests, as `cswap list --usable-first` (1.6) judges it: `blocked`
- * while a limit is full, until `until` (undefined when no end is known), `unknown` without a usage
- * reading. cswap 1.6 reports the moment itself (`usableAt`); for older cswap it is the latest reset of
- * the full overall windows (per-model limits count only when cswap says so).
+ * while a limit is full or the server refuses the account, until `until` (undefined when no end is
+ * known), `unknown` without a usage reading. cswap 1.6 reports the moment itself (`usableAt`); for
+ * older cswap it is the latest reset of the full overall windows (per-model limits count only when
+ * cswap says so).
  */
 export type Availability = { readonly state: 'usable' } | { readonly state: 'blocked'; readonly until?: number } | { readonly state: 'unknown' };
 
@@ -255,21 +280,18 @@ export function availability(account: Account, now: number): Availability {
   if (usableAt !== undefined && usableAt > now) {
     return { state: 'blocked', until: usableAt };
   }
-  const windows = account.usage?.windows ?? [];
-  if (windows.length === 0) {
-    return { state: 'unknown' };
+  const windows = limitWindows(account.usage, now);
+  // A reset that has passed belongs to a window, or a refusal, that ended: it blocks nothing.
+  const running = (epoch: number | undefined) => epoch === undefined || epoch > now;
+  const refusal = account.usage?.rejected;
+  const ends = [
+    ...windows.filter((window) => window.pct !== undefined && window.pct >= 100).map((window) => epochOf(window.resetsAt)),
+    ...(refusal === undefined ? [] : [epochOf(refusal.resetsAt)]),
+  ].filter(running);
+  if (ends.length > 0 && usableAt === undefined) {
+    return ends.includes(undefined) ? { state: 'blocked' } : { state: 'blocked', until: Math.max(...(ends as number[])) };
   }
-  const full = windows.filter((window) => window.pct !== undefined && window.pct >= 100);
-  if (full.length === 0 || usableAt !== undefined) {
-    return { state: 'usable' };
-  }
-  // A full window whose reset has passed describes the window that ended: it blocks nothing.
-  const resets = full.map((window) => epochOf(window.resetsAt));
-  if (resets.some((epoch) => epoch === undefined)) {
-    return { state: 'blocked' };
-  }
-  const until = Math.max(...(resets as number[]));
-  return until > now ? { state: 'blocked', until } : { state: 'usable' };
+  return windows.length === 0 ? { state: 'unknown' } : { state: 'usable' };
 }
 
 const AVAILABILITY_RANK = { usable: 0, blocked: 1, unknown: 2 } as const;
@@ -306,7 +328,7 @@ function compareOptional(a: number | undefined, b: number | undefined, direction
 }
 
 /** Returns a new array; unknown values always sort last and ties keep slot order. */
-export function sortAccounts(accounts: readonly Account[], order: SortOrder, now: number = Date.now()): Account[] {
+export function sortAccounts(accounts: readonly Account[], order: SortOrder, now: number): Account[] {
   const sorted = [...accounts].sort((a, b) => a.slot - b.slot);
   switch (order) {
     case 'slot':
@@ -316,14 +338,17 @@ export function sortAccounts(accounts: readonly Account[], order: SortOrder, now
     case 'leastUsed':
       return sorted.sort((a, b) => compareOptional(maxUsagePct(a), maxUsagePct(b), 1) || a.slot - b.slot);
     case 'soonestReset':
-      return sorted.sort((a, b) => compareOptional(soonestReset(a), soonestReset(b), 1) || a.slot - b.slot);
+      return sorted.sort((a, b) => compareOptional(soonestReset(a, now), soonestReset(b, now), 1) || a.slot - b.slot);
     case 'usableFirst':
       return sorted.sort((a, b) => compareAvailability(availability(a, now), availability(b, now)) || a.slot - b.slot);
   }
 }
 
-/** Every whitespace-separated term must match the slot, email, alias, organization, plan or usage status. */
-export function matchesFilter(account: Account, query: string): boolean {
+/**
+ * Every whitespace-separated term must match the slot, email, alias, organization, plan or usage
+ * status, the status also by the words it is shown in (`statusText`).
+ */
+export function matchesFilter(account: Account, query: string, statusText?: string): boolean {
   const terms = query.toLowerCase().split(/\s+/).filter((term) => term.length > 0);
   if (terms.length === 0) {
     return true;
@@ -339,6 +364,7 @@ export function matchesFilter(account: Account, query: string): boolean {
     account.plan?.displayName,
     account.plan?.tier,
     account.usageStatus,
+    statusText,
   ]
     .filter((value): value is string => value !== undefined)
     .map((value) => value.toLowerCase());

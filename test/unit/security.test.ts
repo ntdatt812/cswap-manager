@@ -9,7 +9,7 @@ import { buildSnapshot } from '../../src/core/model/reconcile';
 import type { AccountsSnapshot } from '../../src/core/model/types';
 import type { Translate } from '../../src/core/presentation/accountTree';
 import { DEFAULT_THRESHOLDS } from '../../src/core/presentation/format';
-import { buildStatusBarModel } from '../../src/core/presentation/statusBar';
+import { buildStatusBarModel, DEFAULT_STATUS_BAR_PARTS } from '../../src/core/presentation/statusBar';
 import { neutralizeLinks, redactText } from '../../src/core/security/redact';
 import { ManagementService, sameAccountsAt } from '../../src/core/service/managementService';
 import { OperationGate } from '../../src/core/service/operationGate';
@@ -73,7 +73,7 @@ describe('L3: status bar text cannot inject icons through usage data', () => {
     assert.ok(list.ok);
     const model = buildStatusBarModel(
       { refreshing: false, snapshot: buildSnapshot(list.value, undefined, 0), lastSuccessAt: 0 },
-      { now: 0, thresholds: DEFAULT_THRESHOLDS, t, formatDateTime: String, mode: 'slotUsage', freshness: { freshness: 'fresh' }, switching: false, describeError: (e) => e.message },
+      { now: 0, thresholds: DEFAULT_THRESHOLDS, t, formatDateTime: String, parts: DEFAULT_STATUS_BAR_PARTS, freshness: { freshness: 'fresh' }, switching: false, describeError: (e) => e.kind },
     );
     assert.equal(model?.text.includes('$(pass-filled)'), false);
   });
@@ -148,8 +148,8 @@ describe('L4: the account must not change between confirmation and execution', (
     const outcome = await service.switch({ kind: 'slot', slot: 3 }, fresh);
     assert.equal(outcome.kind, 'switched');
     assert.deepEqual(
-      refresher.requests.map((request) => request.trigger),
-      ['post-switch'],
+      refresher.requests,
+      [{ verifyActive: true, requireFresh: true }],
       'no pre-check, only the verification',
     );
   });
@@ -164,7 +164,7 @@ describe('L4: the account must not change between confirmation and execution', (
       const refresher = { ...refresherReturning(confirmed), getState: () => state };
       const service = new SwitchService(switcher(), refresher, new OperationGate(), () => 1_000_000 + 5_000);
       await service.switch({ kind: 'slot', slot: 3 }, fresh);
-      assert.equal(refresher.requests[0]?.trigger, 'manual', 'pre-check ran');
+      assert.deepEqual(refresher.requests[0], { requireFresh: true }, 'pre-check ran');
     }
   });
 

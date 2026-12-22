@@ -73,7 +73,7 @@ export class CswapInstaller implements vscode.Disposable {
     resolver.invalidate();
     if ((await resolver.resolve()).ok) {
       void vscode.window.showInformationMessage(t('cswap is already installed.'));
-      void this.deps.refreshService.refresh({ trigger: 'configuration', requireFresh: true });
+      void this.deps.refreshService.refresh({ requireFresh: true });
       return;
     }
     const tools = await locateInstallTools(environment);
@@ -122,7 +122,7 @@ export class CswapInstaller implements vscode.Disposable {
     this.run = undefined;
     this.deps.logger.info(`Install cswap: ${end.kind}${end.kind === 'failed' ? ` (${end.step.tool} exited with ${end.code ?? 'no code'})` : ''}.`);
     if (end.kind === 'installed') {
-      void this.deps.refreshService.refresh({ trigger: 'configuration', requireFresh: true });
+      void this.deps.refreshService.refresh({ requireFresh: true });
       const addAccount = t('Add Account…');
       void vscode.window.showInformationMessage(t('cswap is installed. Next: log in to an account with /login in Claude Code and add it.'), addAccount).then((choice) => {
         if (choice === addAccount) {

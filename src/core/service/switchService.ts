@@ -1,6 +1,7 @@
 import type { CliError } from '../cli/cliErrors';
 import type { CliOutcome, SwitchTarget } from '../cli/cswapCli';
 import type { AccountsSnapshot, SwitchResult } from '../model/types';
+import { accountsNeedingSignIn } from '../model/accountPolicy';
 import { Emitter, type Disposable } from './emitter';
 import { canTrustConfirmed, sameAccountsAt } from './managementService';
 import { OperationGate } from './operationGate';
@@ -31,7 +32,10 @@ export interface SwitchVerification {
 
 export type SwitchOutcome =
   | { readonly kind: 'busy' }
-  | { readonly kind: 'rejected'; readonly reason: 'account-changed' }
+  /** Nothing was switched: the slot holds another account now, or a login that would be needed no longer works. */
+  | { readonly kind: 'rejected'; readonly reason: 'account-changed' | 'needs-sign-in' }
+  /** Nothing was switched: the accounts could not be read again to check that. */
+  | { readonly kind: 'rejected'; readonly reason: 'not-read'; readonly error: CliError }
   | { readonly kind: 'switched'; readonly result: SwitchResult; readonly verification: SwitchVerification }
   | { readonly kind: 'not-switched'; readonly result: SwitchResult; readonly verification: SwitchVerification }
   | { readonly kind: 'failed'; readonly error: CliError; readonly verification: SwitchVerification };
@@ -75,23 +79,22 @@ export class SwitchService implements Disposable {
   }
 
   /**
-   * @param confirmedWith the snapshot the user saw when confirming a slot switch. When given, state is
-   * re-read first and the switch is refused if that slot now holds a different account.
+   * @param confirmedWith the snapshot the user saw when confirming. When given, it is read again first
+   * unless it is recent, and the switch is refused when that slot now holds a different account, when the
+   * login to switch to cannot work, or when that could not be checked.
    */
   async switch(target: SwitchTarget, confirmedWith?: AccountsSnapshot): Promise<SwitchOutcome> {
     const outcome = await this.gate.run(async (): Promise<SwitchOutcome> => {
       this.running = true;
       this.changed.fire(true);
       try {
-        if (confirmedWith !== undefined && target.kind === 'slot' && !this.canTrust(confirmedWith)) {
-          const fresh = await this.refresher.refresh({ trigger: 'manual', requireFresh: true });
-          if (fresh.ok && !sameAccountsAt(confirmedWith, fresh.snapshot, [target.slot])) {
-            return { kind: 'rejected', reason: 'account-changed' };
-          }
+        const refusal = confirmedWith === undefined ? undefined : await this.refusal(target, confirmedWith);
+        if (refusal !== undefined) {
+          return refusal;
         }
         const result = await this.cli.switch(target);
         // Verify even after a failure: a timed-out or errored switch may still have changed state.
-        const refresh = await this.refresher.refresh({ trigger: 'post-switch', verifyActive: true, requireFresh: true });
+        const refresh = await this.refresher.refresh({ verifyActive: true, requireFresh: true });
         if (!result.ok) {
           return { kind: 'failed', error: result.error, verification: verifyActive(refresh, undefined) };
         }
@@ -108,9 +111,27 @@ export class SwitchService implements Disposable {
     return outcome ?? { kind: 'busy' };
   }
 
-  /** The pre-switch re-read is skipped under the rule shared with account changes. */
-  private canTrust(confirmedWith: AccountsSnapshot): boolean {
-    return canTrustConfirmed(this.refresher.getState(), confirmedWith, this.now());
+  /**
+   * Why the switch must not go ahead after all, or undefined. cswap switches to a login that cannot work
+   * and its strategies may pick one, which stops every running session, so any such login among the
+   * possible targets refuses the switch.
+   */
+  private async refusal(target: SwitchTarget, confirmedWith: AccountsSnapshot): Promise<SwitchOutcome | undefined> {
+    let current = confirmedWith;
+    // The re-read is skipped under the rule shared with account changes.
+    if (!canTrustConfirmed(this.refresher.getState(), confirmedWith, this.now())) {
+      const fresh = await this.refresher.refresh({ requireFresh: true });
+      if (!fresh.ok) {
+        return { kind: 'rejected', reason: 'not-read', error: fresh.error };
+      }
+      current = fresh.snapshot;
+      if (target.kind === 'slot' && !sameAccountsAt(confirmedWith, current, [target.slot])) {
+        return { kind: 'rejected', reason: 'account-changed' };
+      }
+    }
+    return accountsNeedingSignIn(current, this.now()).some((account) => target.kind === 'strategy' || account.slot === target.slot)
+      ? { kind: 'rejected', reason: 'needs-sign-in' }
+      : undefined;
   }
 
   dispose(): void {

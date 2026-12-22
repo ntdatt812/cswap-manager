@@ -88,6 +88,7 @@ describe('format helpers', () => {
 });
 
 describe('sortAccounts', () => {
+  const NOW = Date.parse('2026-11-24T00:00:00Z');
   const accounts = [
     account(3, 50, '2026-11-25T00:00:00Z'),
     account(1, undefined),
@@ -96,20 +97,20 @@ describe('sortAccounts', () => {
   ];
 
   it('defaults to slot order', () => {
-    assert.deepEqual(sortAccounts(accounts, 'slot').map((a) => a.slot), [1, 2, 3, 4]);
+    assert.deepEqual(sortAccounts(accounts, 'slot', NOW).map((a) => a.slot), [1, 2, 3, 4]);
   });
 
   it('sorts by usage with unknown last and slot as tie-breaker', () => {
-    assert.deepEqual(sortAccounts(accounts, 'mostUsed').map((a) => a.slot), [2, 3, 4, 1]);
-    assert.deepEqual(sortAccounts(accounts, 'leastUsed').map((a) => a.slot), [3, 4, 2, 1]);
+    assert.deepEqual(sortAccounts(accounts, 'mostUsed', NOW).map((a) => a.slot), [2, 3, 4, 1]);
+    assert.deepEqual(sortAccounts(accounts, 'leastUsed', NOW).map((a) => a.slot), [3, 4, 2, 1]);
   });
 
   it('sorts by soonest reset', () => {
-    assert.deepEqual(sortAccounts(accounts, 'soonestReset').map((a) => a.slot), [4, 2, 3, 1]);
+    assert.deepEqual(sortAccounts(accounts, 'soonestReset', NOW).map((a) => a.slot), [4, 2, 3, 1]);
   });
 
   it('does not mutate its input', () => {
-    sortAccounts(accounts, 'mostUsed');
+    sortAccounts(accounts, 'mostUsed', NOW);
     assert.deepEqual(accounts.map((a) => a.slot), [3, 1, 2, 4]);
   });
 });

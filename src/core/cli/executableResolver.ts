@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { errorCodeOf } from './processRunner';
 
 export const CLI_BASE_NAME = 'cswap';
 
@@ -90,7 +91,7 @@ async function nodeIsAppExecutionAlias(candidate: string): Promise<boolean> {
     await fs.stat(candidate);
     return false;
   } catch (error) {
-    const code = (error as { code?: unknown } | undefined)?.code;
+    const code = errorCodeOf(error);
     if (code !== 'EACCES' && code !== 'UNKNOWN') {
       return false;
     }
@@ -102,7 +103,8 @@ async function nodeIsAppExecutionAlias(candidate: string): Promise<boolean> {
   }
 }
 
-function pathApi(platform: NodeJS.Platform): path.PlatformPath {
+/** Node's path functions for the platform being looked at (tests run every platform's rules anywhere). */
+export function pathApi(platform: NodeJS.Platform): path.PlatformPath {
   return platform === 'win32' ? path.win32 : path.posix;
 }
 

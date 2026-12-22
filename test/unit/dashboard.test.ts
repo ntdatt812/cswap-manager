@@ -5,6 +5,7 @@ import { parseListOutput } from '../../src/core/model/parsers';
 import { buildSnapshot } from '../../src/core/model/reconcile';
 import type { AccountsSnapshot } from '../../src/core/model/types';
 import type { Translate } from '../../src/core/presentation/accountTree';
+import { availableActions } from '../../src/core/presentation/accountActions';
 import { buildDashboardModel, type DashboardOptions } from '../../src/core/presentation/dashboard';
 import { DEFAULT_THRESHOLDS } from '../../src/core/presentation/format';
 import type { AccountsState } from '../../src/core/service/refreshService';
@@ -29,7 +30,7 @@ const options = (overrides: Partial<DashboardOptions> = {}): DashboardOptions =>
   formatDateTime: (epoch) => new Date(epoch).toISOString().slice(0, 16),
   freshness: { freshness: 'fresh' },
   switching: false,
-  describeError: (error) => error.message,
+  describeError: (error) => error.kind,
   ...overrides,
 });
 
@@ -84,15 +85,15 @@ describe('buildDashboardModel', () => {
     assert.equal(model.capacity?.detail, '2 not counted (disabled or usage unknown)');
     assert.deepEqual(
       model.insights.map((insight) => insight.id),
-      ['all-limited', 'relogin'],
+      ['all-limited', 'relogin', 'relogin-soon'],
     );
     assert.equal(model.insights[1]?.tone, 'error');
   });
 
   it('shows the auto-switch mode and strategy when known', () => {
     const auto = buildDashboardModel(ready(), options({ autoSwitch: { mode: 'switch', strategy: 'consume-first' } })).autoSwitch;
-    assert.deepEqual(auto, { value: 'Switch automatically', detail: 'Use quota that resets soonest first', tone: 'ok' });
-    assert.equal(buildDashboardModel(ready(), options({ autoSwitch: { mode: 'off', strategy: undefined } })).autoSwitch?.tone, 'neutral');
+    assert.deepEqual(auto, { value: 'Switch automatically', detail: 'Use quota that resets soonest first' });
+    assert.equal(buildDashboardModel(ready(), options({ autoSwitch: { mode: 'off', strategy: undefined } })).autoSwitch?.value, 'Off');
   });
 
   it('flags only problems next to a name, never plain "Active"', () => {
@@ -122,6 +123,14 @@ describe('buildDashboardModel', () => {
     assert.equal(carol?.statusText, 're-login required');
     assert.equal(carol?.statusTone, 'error');
     assert.ok(alice?.searchText.includes('alice@example.com') && alice.searchText.includes('work') && alice.searchText.includes('max'));
+  });
+
+  it('gives the reset that comes first, whichever limit it belongs to', () => {
+    const inDays = (days: number) => new Date(NOW + days * 24 * 3_600_000).toISOString();
+    const usage = { sevenDay: { pct: 40, resetsAt: inDays(5) }, spend: { pct: 10, resetsAt: inDays(1) }, scoped: [{ name: 'Fable', pct: 20, resetsAt: inDays(2) }] };
+    const read = snapshot(JSON.stringify({ schemaVersion: 1, activeAccountNumber: 1, accounts: [{ number: 1, email: 'a@example.com', active: true, usageStatus: 'ok', usage }] }));
+    const [row] = buildDashboardModel(ready(read), options()).rows;
+    assert.equal(row?.resetEpoch, NOW + 2 * 24 * 3_600_000, 'the per-model one; the extra-usage credit is no limit');
   });
 
   it('shows pace, spend and quota-refusal facts only when supplied', () => {
@@ -176,14 +185,16 @@ describe('buildDashboardModel', () => {
       ['Display name=not set:setDisplayName', 'Auto-rotation=included:disable', 'Switch threshold=85%:setThreshold+clearThreshold', 'Priority=unknown:setPriority', 'Slot=1:move'],
     );
     assert.equal(section(bob, 'Manage account')?.manage?.find((row) => row.label === 'Auto-rotation')?.value, 'held out');
-    // Every action offered in the list is one the manage flow accepts for that account.
+    // Every action offered in the list is one the manage flow accepts for that account; removing is left to VS Code's own UI.
     for (const row of [alice, bob]) {
       const offered = (section(row, 'Manage account')?.manage ?? []).flatMap((entry) => entry.actions.map((action) => action.id));
-      assert.deepEqual([...offered].sort(), row?.detail.actions.map((action) => action.id).sort());
+      const account = ready().snapshot?.accounts.find((candidate) => candidate.slot === row?.slot);
+      assert.ok(account);
+      assert.deepEqual([...offered].sort(), availableActions(account).filter((id) => id !== 'remove').sort());
     }
     assert.ok(section(alice, 'Plan')?.facts.some((fact) => fact.label === 'Tier' && fact.value === 'max_5x'));
     const freshness = section(alice, 'Freshness')?.facts.map((fact) => fact.label);
-    assert.deepEqual(freshness, ['Usage fetched', 'Login expires', 'Read from cswap']);
+    assert.deepEqual(freshness, ['Usage fetched', 'Usable again', 'Login expires', 'Read from cswap'], 'usable again once the refusal of the reading ends');
   });
 
   it('disables switching while a switch runs', () => {

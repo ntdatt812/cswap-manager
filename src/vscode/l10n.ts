@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { formatMessage, languageLocale, resolveLanguage, type UiLanguage } from '../core/presentation/language';
+import { isRecord } from '../core/model/json';
 
 let language: UiLanguage = 'en';
 let bundle: Readonly<Record<string, string>> = {};
@@ -13,7 +14,7 @@ function readBundle(extensionPath: string, lang: UiLanguage): Record<string, str
   try {
     const raw = fs.readFileSync(path.join(extensionPath, 'l10n', `bundle.l10n.${lang}.json`), 'utf8');
     const parsed = JSON.parse(raw) as unknown;
-    if (typeof parsed !== 'object' || parsed === null) {
+    if (!isRecord(parsed)) {
       return {};
     }
     return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));

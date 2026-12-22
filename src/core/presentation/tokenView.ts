@@ -1,5 +1,6 @@
 import { cacheHitPct, shortModelName, shortTokenCount, TOKEN_PERIOD_HOURS, type TokenAccountTotals, type TokenReport } from '../model/tokens';
 import type { AccountsSnapshot } from '../model/types';
+import { accountAt } from '../model/reconcile';
 import type { TokenPromptRow, TokenStrings, TokenTotalsRow, TokenView } from '../../shared/dashboardProtocol';
 import { accountName, relativeAge, type PresentationOptions, type Translate } from './accountTree';
 import { formatPercent } from './format';
@@ -63,7 +64,7 @@ function totalsRow(row: TokenAccountTotals, snapshot: AccountsSnapshot | undefin
     return { name: t('Account not known'), active: false, ...counts };
   }
   const slot = Number(row.account);
-  const account = snapshot?.accounts.find((candidate) => candidate.slot === slot);
+  const account = accountAt(snapshot, slot);
   return { slot, name: account === undefined ? t('slot {0}', slot) : accountName(account, t), active: snapshot?.active.slot === slot, ...counts };
 }
 

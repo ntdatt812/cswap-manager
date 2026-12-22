@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { buildSnapshot } from '../../src/core/model/reconcile';
 import type { Account } from '../../src/core/model/types';
-import { needsSignIn } from '../../src/core/presentation/accountActions';
+import { needsSignIn } from '../../src/core/model/accountPolicy';
 import type { PresentationOptions, Translate } from '../../src/core/presentation/accountTree';
 import { DEFAULT_THRESHOLDS } from '../../src/core/presentation/format';
 import { buildQuickSwitchItems, quickSwitchGroup, strategyTarget } from '../../src/core/presentation/quickSwitch';
@@ -35,8 +35,8 @@ describe('accounts that need signing in again', () => {
   });
 
   it('are listed in the switch picker as rows that sign in again, not switch', () => {
-    assert.equal(quickSwitchGroup(expired(2), false, options), 'signIn');
-    assert.equal(quickSwitchGroup(expired(2), true, options), 'current', 'the active account is listed as current');
+    assert.equal(quickSwitchGroup(expired(2), false, NOW), 'signIn');
+    assert.equal(quickSwitchGroup(expired(2), true, NOW), 'current', 'the active account is listed as current');
     const snapshot = buildSnapshot({ accounts: [account(1, 40), expired(2), account(3, 20)], warnings: [], activeAccountNumber: 1 }, undefined, NOW);
     const items = buildQuickSwitchItems(snapshot, options);
     const heading = items.findIndex((item) => item.separator === true && item.label === 'Needs signing in again');
@@ -64,33 +64,91 @@ describe('accounts that need signing in again', () => {
 
 describe('strategy targets while some accounts need signing in again', () => {
   const snapshot = (active: number) =>
-    buildSnapshot({ accounts: [account(1, 40), expired(2, 0), account(3, 90), account(4, 20), account(5, 99)], warnings: [], activeAccountNumber: active }, undefined, NOW);
+    buildSnapshot({ accounts: [account(1, 40), expired(2, 0), account(3, 90), account(4, 20), account(5, 100)], warnings: [], activeAccountNumber: active }, undefined, NOW);
 
   it('most headroom: the usable account with the least used, never the expired one', () => {
-    assert.deepEqual(strategyTarget(snapshot(1), 'best', options), { kind: 'switch', slot: 4 });
+    assert.deepEqual(strategyTarget(snapshot(1), 'best', NOW), { kind: 'switch', slot: 4 });
   });
 
   it('most headroom stays, as cswap does, when the active account has as much left or its usage is unknown', () => {
-    assert.deepEqual(strategyTarget(snapshot(4), 'best', options), { kind: 'stay' }, 'slot 4 is the least used');
+    assert.deepEqual(strategyTarget(snapshot(4), 'best', NOW), { kind: 'stay' }, 'slot 4 is the least used');
     const tie = buildSnapshot({ accounts: [account(1, 20), expired(2), account(3, 20)], warnings: [], activeAccountNumber: 1 }, undefined, NOW);
-    assert.deepEqual(strategyTarget(tie, 'best', options), { kind: 'stay' });
+    assert.deepEqual(strategyTarget(tie, 'best', NOW), { kind: 'stay' });
     const unknown = buildSnapshot({ accounts: [account(1, 0, { usage: { windows: [], scoped: [] } }), expired(2), account(3, 20)], warnings: [], activeAccountNumber: 1 }, undefined, NOW);
-    assert.deepEqual(strategyTarget(unknown, 'best', options), { kind: 'stay' });
+    assert.deepEqual(strategyTarget(unknown, 'best', NOW), { kind: 'stay' });
   });
 
   it('next available: the next usable slot after the active one, round the slots', () => {
-    assert.deepEqual(strategyTarget(snapshot(1), 'next-available', options), { kind: 'switch', slot: 3 }, 'slot 2 needs signing in, 5 is at its limit');
-    assert.deepEqual(strategyTarget(snapshot(4), 'next-available', options), { kind: 'switch', slot: 1 }, 'round to the first');
+    assert.deepEqual(strategyTarget(snapshot(1), 'next-available', NOW), { kind: 'switch', slot: 3 }, 'slot 2 needs signing in, 5 is at its limit');
+    assert.deepEqual(strategyTarget(snapshot(4), 'next-available', NOW), { kind: 'switch', slot: 1 }, 'round to the first');
   });
 
   it('counts a window whose reset has passed as reset, as the picker does', () => {
     const spentBeforeReset = account(3, 100, { usage: { windows: [{ key: 'sevenDay', pct: 100, resetsAt: '2026-12-15T00:00:00Z' }], scoped: [] } });
     const read = buildSnapshot({ accounts: [account(1, 40), expired(2), spentBeforeReset], warnings: [], activeAccountNumber: 1 }, undefined, NOW);
-    assert.deepEqual(strategyTarget(read, 'next-available', options), { kind: 'switch', slot: 3 });
+    assert.deepEqual(strategyTarget(read, 'next-available', NOW), { kind: 'switch', slot: 3 });
+  });
+
+  it('goes by quota left, not by the colour thresholds', () => {
+    const nearlyFull = buildSnapshot({ accounts: [account(1, 100), expired(2), account(3, 97)], warnings: [], activeAccountNumber: 1 }, undefined, NOW);
+    assert.deepEqual(strategyTarget(nearlyFull, 'best', NOW), { kind: 'switch', slot: 3 });
+    assert.equal(quickSwitchGroup(account(3, 97), false, NOW), 'available');
+    assert.equal(quickSwitchGroup(account(3, 100), false, NOW), 'atLimit');
+  });
+
+  it('counts a per-model limit only when the cswap setting names it, as cswap does', () => {
+    const scoped = (slot: number, weekly: number, fable: number) =>
+      account(slot, weekly, { usage: { windows: [{ key: 'sevenDay', pct: weekly, resetsAt: '2026-12-20T00:00:00Z' }], scoped: [{ name: 'Fable', pct: fable }] } });
+    const read = buildSnapshot({ accounts: [account(1, 90), expired(2), scoped(3, 10, 80), scoped(4, 50, 20)], warnings: [], activeAccountNumber: 1 }, undefined, NOW);
+    assert.deepEqual(strategyTarget(read, 'best', NOW), { kind: 'switch', slot: 3 });
+    assert.deepEqual(strategyTarget(read, 'best', NOW, 'Opus'), { kind: 'switch', slot: 3 });
+    assert.deepEqual(strategyTarget(read, 'best', NOW, 'Opus, fable'), { kind: 'switch', slot: 4 });
+    assert.deepEqual(strategyTarget(read, 'best', NOW, 'all'), { kind: 'switch', slot: 4 });
+  });
+
+  it('leaves an active account the server refuses, until the refusal ends', () => {
+    const refused = (resetsAt: string | undefined, windows = [{ key: 'sevenDay', pct: 40 }]) =>
+      buildSnapshot(
+        {
+          accounts: [account(1, 40, { usage: { windows, scoped: [], source: 'headers', rejected: resetsAt === undefined ? {} : { resetsAt } } }), expired(2), account(3, 60)],
+          warnings: [],
+          activeAccountNumber: 1,
+        },
+        undefined,
+        NOW,
+      );
+    assert.deepEqual(strategyTarget(refused('2026-12-16T15:00:00Z'), 'best', NOW), { kind: 'switch', slot: 3 });
+    assert.deepEqual(strategyTarget(refused(undefined, []), 'best', NOW), { kind: 'switch', slot: 3 }, 'no windows and no end given');
+    assert.deepEqual(strategyTarget(refused('2026-12-16T11:00:00Z'), 'best', NOW), { kind: 'stay' }, 'it ended an hour ago');
+  });
+
+  it('takes a setup-token reading without a window that counts for unknown, as cswap does', () => {
+    const probed = (windows: Array<{ key: string; pct: number }>, scoped: Array<{ name: string; pct: number }> = []) =>
+      buildSnapshot(
+        { accounts: [account(1, 0, { usage: { windows, scoped, source: 'headers' } }), expired(2), account(3, 20)], warnings: [], activeAccountNumber: 1 },
+        undefined,
+        NOW,
+      );
+    const weekly = { key: 'sevenDay', pct: 90 };
+    assert.deepEqual(strategyTarget(probed([weekly]), 'best', NOW), { kind: 'switch', slot: 3 });
+    assert.deepEqual(strategyTarget(probed([{ key: 'fiveHour', pct: 90 }]), 'best', NOW), { kind: 'stay' }, 'no weekly window');
+    assert.deepEqual(strategyTarget(probed([weekly]), 'best', NOW, 'Fable'), { kind: 'stay' }, 'no Fable window');
+    assert.deepEqual(strategyTarget(probed([weekly], [{ name: 'Fable', pct: 5 }]), 'best', NOW, 'Fable'), { kind: 'switch', slot: 3 });
+  });
+
+  it('never lands on an account billed per token, on an expired plan or one whose usage is unknown', () => {
+    const others = [
+      account(3, 0, { usageStatus: 'api_key' }),
+      account(4, 0, { plan: { label: 'Pro', expired: true } }),
+      account(5, 0, { usageStatus: 'unavailable' }),
+    ];
+    const read = buildSnapshot({ accounts: [account(1, 90), expired(2), ...others], warnings: [], activeAccountNumber: 1 }, undefined, NOW);
+    assert.deepEqual(strategyTarget(read, 'next-available', NOW), { kind: 'none' });
+    assert.deepEqual(others.map((other) => quickSwitchGroup(other, false, NOW)), ['other', 'other', 'other']);
   });
 
   it('none when no other account can serve', () => {
-    const allSpent = buildSnapshot({ accounts: [account(1, 40), expired(2), account(3, 99)], warnings: [], activeAccountNumber: 1 }, undefined, NOW);
-    assert.deepEqual(strategyTarget(allSpent, 'best', options), { kind: 'none' });
+    const allSpent = buildSnapshot({ accounts: [account(1, 40), expired(2), account(3, 100)], warnings: [], activeAccountNumber: 1 }, undefined, NOW);
+    assert.deepEqual(strategyTarget(allSpent, 'best', NOW), { kind: 'none' });
   });
 });

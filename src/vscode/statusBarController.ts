@@ -1,30 +1,32 @@
 import * as vscode from 'vscode';
-import type { CliError } from '../core/cli/cliErrors';
 import type { BarStyle } from '../core/presentation/format';
 import { statusBarButtonLabel } from '../core/presentation/quickSettings';
 import {
   buildStatusBarModel,
   STATUS_BAR_BUTTONS,
-  statusBarParts,
   type StatusBarButton,
   type StatusBarColors,
   type StatusBarModel,
   type StatusBarPart,
 } from '../core/presentation/statusBar';
+import { signInItem } from '../core/presentation/readiness';
 import { assessFreshness, type RefreshService } from '../core/service/refreshService';
 import type { SwitchService } from '../core/service/switchService';
 import { countdownText } from '../shared/countdown';
 import { renderTooltip } from './accountsTreeProvider';
 import type { AutoRefreshController } from './autoRefresh';
 import { CONFIG_SECTION, type ExtensionConfiguration } from './configuration';
-import { CLOCK_TICK_MS, presentationOptions, t } from './presentation';
+import { CLOCK_TICK_MS, formatClock, presentationOptions, t } from './presentation';
+import { describeCliError } from './messages';
+import type { SignInReminders } from './signInReminders';
+import { Ticker } from './ticker';
 
 export interface StatusBarDependencies {
   readonly refreshService: RefreshService;
   readonly switchService: SwitchService;
   readonly configuration: ExtensionConfiguration;
   readonly autoRefresh: AutoRefreshController;
-  readonly describeError: (error: CliError) => string;
+  readonly signInReminders: Pick<SignInReminders, 'accounts' | 'onDidChange'>;
 }
 
 /** Unsaved status bar settings shown while a settings picker is open. */
@@ -71,13 +73,16 @@ export function statusBarButtonIcon(button: StatusBarButton): string {
 export const STATUS_BAR_ENTRY_NAME = 'Cswap Manager';
 
 /**
- * The active-account status bar item (click: quick switch) and the optional buttons right next to it.
+ * The active-account status bar item (click: quick switch), the optional buttons right next to it,
+ * and while accounts need signing in again, the item that does it.
  */
 export class StatusBarController implements vscode.Disposable {
   private readonly item: vscode.StatusBarItem;
+  private readonly signIn: vscode.StatusBarItem;
   private readonly buttons = new Map<StatusBarButton, vscode.StatusBarItem>();
   private readonly disposables: vscode.Disposable[] = [];
-  private clock: ReturnType<typeof setInterval> | undefined;
+  /** Re-renders for relative times; the countdown ticks separately. */
+  private readonly clock = new Ticker(() => this.render(), CLOCK_TICK_MS);
   /** The last full render's countdown, which ticks on its own in between. */
   private countdown: StatusBarModel['countdown'];
   private previewing: StatusBarPreview | undefined;
@@ -87,7 +92,10 @@ export class StatusBarController implements vscode.Disposable {
     this.item.name = STATUS_BAR_ENTRY_NAME;
     this.item.command = 'cswapManager.quickSwitch';
     // Right-aligned items with a higher priority sit further left. Account (100) and auto-switch (99)
-    // stay together; the buttons follow them.
+    // stay together; the sign-in item and the buttons follow them.
+    this.signIn = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 98.95);
+    this.signIn.name = STATUS_BAR_ENTRY_NAME;
+    this.signIn.command = 'cswapManager.signInExpired';
     STATUS_BAR_BUTTONS.forEach((button, index) => {
       const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 98.9 - index * 0.1);
       item.name = STATUS_BAR_ENTRY_NAME;
@@ -97,7 +105,10 @@ export class StatusBarController implements vscode.Disposable {
       this.disposables.push(item);
     });
     this.disposables.push(
+      this.clock,
       this.item,
+      this.signIn,
+      deps.signInReminders.onDidChange(() => this.render()),
       deps.refreshService.onDidChange(() => this.render()),
       deps.autoRefresh.onDidChangeSchedule(() => this.render()),
       deps.autoRefresh.onCountdownTick(() => this.tickCountdown()),
@@ -112,7 +123,6 @@ export class StatusBarController implements vscode.Disposable {
   }
 
   dispose(): void {
-    this.setClock(false);
     for (const disposable of this.disposables) {
       disposable.dispose();
     }
@@ -130,10 +140,10 @@ export class StatusBarController implements vscode.Disposable {
   }
 
   /** For extension-host tests: what is on the status bar right now. */
-  currentState(): { readonly text: string | undefined; readonly buttons: StatusBarButton[] } {
+  currentState(): { readonly text: string | undefined; readonly buttons: StatusBarButton[]; readonly signIn: string | undefined } {
     const look = this.look();
     const text = this.model(look)?.text;
-    return { text, buttons: text === undefined ? [] : [...look.buttons] };
+    return { text, buttons: text === undefined ? [] : [...look.buttons], signIn: text === undefined ? undefined : signInItem(this.deps.signInReminders.accounts(), t)?.text };
   }
 
   private look(): Look {
@@ -148,30 +158,21 @@ export class StatusBarController implements vscode.Disposable {
   }
 
   private model(look: Look): StatusBarModel | undefined {
-    const { refreshService, switchService, configuration, describeError } = this.deps;
+    const { refreshService, switchService, configuration } = this.deps;
     const state = refreshService.getState();
     const options = presentationOptions(configuration);
     const nextRefreshAt = configuration.statusBarCountdown() ? this.deps.autoRefresh.nextRefreshAt() : undefined;
     return buildStatusBarModel(state, {
       ...options,
-      mode: 'custom',
       parts: look.parts,
       barStyle: look.barStyle,
       freshness: assessFreshness(state, options.now, configuration.staleAfterMs()),
       switching: switchService.isSwitching(),
-      describeError,
+      describeError: describeCliError,
+      showUsable: configuration.statusBarUsableAccounts(),
+      formatClock: (epoch) => formatClock(epoch, options.now),
       ...(nextRefreshAt === undefined ? {} : { nextRefreshAt }),
     });
-  }
-
-  /** Re-renders every 30 s for relative times; the countdown ticks separately. */
-  private setClock(running: boolean): void {
-    if (running) {
-      this.clock ??= setInterval(() => this.render(), CLOCK_TICK_MS);
-    } else if (this.clock !== undefined) {
-      clearInterval(this.clock);
-      this.clock = undefined;
-    }
   }
 
   /** Only the countdown at the end of the text changes between full renders. */
@@ -187,10 +188,10 @@ export class StatusBarController implements vscode.Disposable {
 
   private render(): void {
     const look = this.look();
-    const shown = statusBarParts('custom', look.parts).length > 0;
+    const shown = look.parts.length > 0;
     // Before building the model: this can move the schedule, which renders again, and must not leave an older model behind.
     this.deps.autoRefresh.setConsumer('statusBar', shown);
-    this.setClock(shown);
+    this.clock.setRunning(shown);
     const model = shown ? this.model(look) : undefined;
     this.countdown = model?.countdown;
     // Buttons belong to the account item: hiding the item hides every Cswap button too.
@@ -204,6 +205,16 @@ export class StatusBarController implements vscode.Disposable {
       } else {
         item.hide();
       }
+    }
+
+    const signIn = model === undefined ? undefined : signInItem(this.deps.signInReminders.accounts(), t);
+    if (signIn === undefined) {
+      this.signIn.hide();
+    } else {
+      this.signIn.text = signIn.text;
+      this.signIn.tooltip = renderTooltip(signIn.tooltip);
+      this.signIn.accessibilityInformation = { label: signIn.accessibilityLabel };
+      this.signIn.show();
     }
 
     if (model === undefined) {

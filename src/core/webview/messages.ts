@@ -16,6 +16,7 @@ export function parseWebviewMessage(raw: unknown): WebviewToHost | undefined {
     case 'openSettings':
     case 'openAutoSwitch':
     case 'showDiagnostics':
+    case 'signInAgain':
     case 'updateCswap':
       return { type: raw['type'] };
     case 'loadTokens': {

@@ -1,22 +1,29 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import * as vscode from 'vscode';
+import { errorCodeOf } from '../core/cli/processRunner';
 
 /** The terminal shows at most this much of the program's output (it is never stored or logged). */
 const MAX_SHOWN_BYTES = 1024 * 1024;
 
-/** `closed`: the terminal was closed before the program started, so it never did. */
+/**
+ * `closed`: the terminal was closed before the program started, so it never did. `timeout`: it was
+ * still running after `timeoutMs` and was stopped.
+ */
 export type ProgramEnd =
   | { readonly kind: 'exited'; readonly code: number | null }
   | { readonly kind: 'not-started'; readonly errorCode?: string }
+  | { readonly kind: 'timeout' }
   | { readonly kind: 'closed' };
 
 export interface ProgramRunOptions {
   readonly cwd: string;
   readonly env: NodeJS.ProcessEnv;
+  readonly timeoutMs: number;
 }
 
-function errorCodeOf(error: unknown): string | undefined {
-  return error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
+function notStarted(error: unknown): ProgramEnd {
+  const errorCode = errorCodeOf(error);
+  return { kind: 'not-started', ...(errorCode === undefined ? {} : { errorCode }) };
 }
 
 /**
@@ -24,7 +31,7 @@ function errorCodeOf(error: unknown): string | undefined {
  * it (a terminal whose process is the program closes with it, output and all). The extension starts
  * the program itself, without a shell (absolute path, argument array), so nothing in a terminal's
  * environment can put another program in its place. Closing the terminal only stops showing the
- * output: stopping an installer half-way could leave cswap broken.
+ * output: stopping an installer half-way could leave cswap broken. Only the time limit stops it.
  */
 export class ProgramTerminal implements vscode.Disposable {
   readonly terminal: vscode.Terminal;
@@ -65,21 +72,25 @@ export class ProgramTerminal implements vscode.Disposable {
       return { kind: 'closed' };
     }
     return new Promise<ProgramEnd>((resolve) => {
-      let settled = false;
-      const finish = (end: ProgramEnd): void => {
-        if (!settled) {
-          settled = true;
-          resolve(end);
-        }
-      };
       let child: ChildProcess;
       try {
         child = spawn(program, [...args], { shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], cwd: options.cwd, env: options.env });
       } catch (error) {
-        const errorCode = errorCodeOf(error);
-        finish({ kind: 'not-started', ...(errorCode === undefined ? {} : { errorCode }) });
+        resolve(notStarted(error));
         return;
       }
+      // Resolving a second time does nothing, so whichever end comes first counts.
+      const finish = (end: ProgramEnd): void => {
+        clearTimeout(timer);
+        resolve(end);
+      };
+      // Ends at once instead of waiting for 'close': a process the program started may hold the pipes.
+      const timer = setTimeout(() => {
+        finish({ kind: 'timeout' });
+        child.kill();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, options.timeoutMs);
       let shown = 0;
       const show = (chunk: string): void => {
         if (shown >= MAX_SHOWN_BYTES) {
@@ -90,10 +101,7 @@ export class ProgramTerminal implements vscode.Disposable {
       };
       child.stdout?.setEncoding('utf8').on('data', show);
       child.stderr?.setEncoding('utf8').on('data', show);
-      child.on('error', (error) => {
-        const errorCode = errorCodeOf(error);
-        finish({ kind: 'not-started', ...(errorCode === undefined ? {} : { errorCode }) });
-      });
+      child.on('error', (error) => finish(notStarted(error)));
       child.on('close', (code) => finish({ kind: 'exited', code }));
     });
   }

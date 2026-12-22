@@ -106,4 +106,19 @@ suite('cswap login (stand-in cswap, extension host)', () => {
       restore();
     }
   });
+
+  test('waits for the end of each sign-in made one after the other', async () => {
+    const { runner: signIn, restore } = runner('1.7.0');
+    try {
+      // The stand-in fails at once, so neither account is signed in; the second waits for the first.
+      assert.equal(await signIn.signInAndWait(3, { name: '#3 a', index: 1, total: 2 }), 'notSignedIn');
+      assert.equal(signIn.showRunning(), false);
+      assert.equal(await signIn.signInAndWait(5, { name: '#5 b', index: 2, total: 2 }), 'notSignedIn');
+      for (const terminal of vscode.window.terminals.filter((candidate) => candidate.name.startsWith('Cswap: sign in to slot'))) {
+        terminal.dispose();
+      }
+    } finally {
+      restore();
+    }
+  });
 });

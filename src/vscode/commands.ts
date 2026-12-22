@@ -26,12 +26,13 @@ import { runAccountAction, runDropMove } from './manageFlow';
 import { MOVE_ACCOUNT_TO_COMMAND } from './accountsDragAndDrop';
 import type { AccountAdder } from './addAccountFlow';
 import type { SignInRunner } from './signIn';
+import type { SignInReminders } from './signInReminders';
 import { deleteDesktopDataOf, openDesktopAs, startRemoteControlAs, type AccountAppsDependencies } from './accountApps';
 import type { CswapVersionProvider } from '../core/cli/version';
 import { exportAccounts, importAccounts, importUsage, saveUsageReadings } from './transferFlow';
 import { t } from './presentation';
 import { openQuickSettings } from './quickSettings';
-import { runQuickSwitch, runSwitch } from './switchFlow';
+import { runQuickSwitch, runSwitch, type SwitchFlowDependencies } from './switchFlow';
 
 export interface CommandDependencies {
   readonly context: vscode.ExtensionContext;
@@ -50,6 +51,7 @@ export interface CommandDependencies {
   readonly projectAccounts: ProjectAccounts;
   readonly accountAdder: AccountAdder;
   readonly signIn: SignInRunner;
+  readonly signInReminders: SignInReminders;
   /** The installed cswap's version, when it can be read (for features of newer cswap releases). */
   readonly cswapVersion: CswapVersionProvider;
   readonly cswapInstaller: CswapInstaller;
@@ -57,9 +59,8 @@ export interface CommandDependencies {
   readonly homeDir: string;
 }
 
-/** The switch flow with what open sessions do after a switch, as cswap's settings say. */
-function switchFlowDeps(deps: CommandDependencies): CommandDependencies & { readonly sessionsCarryOn: () => boolean | undefined } {
-  return { ...deps, sessionsCarryOn: () => deps.autoSwitch.service.getState().rules?.disableAccountDialog };
+function switchFlowDeps(deps: CommandDependencies): SwitchFlowDependencies {
+  return { ...deps, autoSwitch: deps.autoSwitch.service };
 }
 
 function accountApps(deps: CommandDependencies): AccountAppsDependencies {
@@ -85,7 +86,7 @@ async function checkUpdateCommand(deps: CommandDependencies): Promise<void> {
 }
 
 async function refreshCommand(deps: CommandDependencies): Promise<void> {
-  const result = await deps.refreshService.refresh({ trigger: 'manual' });
+  const result = await deps.refreshService.refresh();
   if (result.ok) {
     vscode.window.setStatusBarMessage(localize('Cswap: {0} account(s) refreshed.', result.snapshot.accounts.length), 3000);
     return;
@@ -202,6 +203,8 @@ export function registerCommands(deps: CommandDependencies): vscode.Disposable[]
     vscode.commands.registerCommand('cswapManager.signInAgain', (node?: Pick<NodeModel, 'slot'>) =>
       node?.slot === undefined ? deps.accountAdder.run() : deps.signIn.start(node.slot),
     ),
+    // Every account that cannot be used without a new sign-in, one after the other.
+    vscode.commands.registerCommand('cswapManager.signInExpired', () => deps.signInReminders.signInAll()),
     // Internal (not contributed): a drop in the Accounts view. Arguments are checked again in runDropMove.
     vscode.commands.registerCommand(MOVE_ACCOUNT_TO_COMMAND, (slot: unknown, targetSlot: unknown) =>
       typeof slot === 'number' && typeof targetSlot === 'number' ? runDropMove(deps, slot, targetSlot) : undefined,

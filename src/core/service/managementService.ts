@@ -3,6 +3,7 @@ import type { AddResult, CliOutcome, ManageOperation } from '../cli/cswapCli';
 import { hasIdentity, identityOf } from '../model/accountPolicy';
 import { priorityOf, type PriorityEntry } from '../model/priorities';
 import type { AccountsSnapshot } from '../model/types';
+import { accountAt } from '../model/reconcile';
 import { Emitter } from './emitter';
 import type { OperationGate } from './operationGate';
 import type { RefreshRequest, RefreshResult } from './refreshService';
@@ -65,7 +66,7 @@ export type ManageOutcome =
  * same account (followed by email + organization, so a concurrent slot change cannot fool it).
  */
 export function expectationFor(operation: ManageOperation, before: AccountsSnapshot): ((after: AccountsSnapshot) => boolean) | undefined {
-  const subject = before.accounts.find((account) => account.slot === operation.slot);
+  const subject = accountAt(before, operation.slot);
   if (subject === undefined) {
     return undefined;
   }
@@ -95,7 +96,7 @@ export function expectationFor(operation: ManageOperation, before: AccountsSnaps
     case 'remove':
       return (after) => findSubject(after) === undefined;
     case 'move': {
-      const occupant = before.accounts.find((account) => account.slot === operation.targetSlot);
+      const occupant = accountAt(before, operation.targetSlot);
       const occupantIdentity = occupant === undefined ? undefined : identityOf(occupant);
       return (after) => {
         if (findSubject(after)?.slot !== operation.targetSlot) {
@@ -113,8 +114,8 @@ export function expectationFor(operation: ManageOperation, before: AccountsSnaps
 /** True when each slot holds the same account (or is empty) in both snapshots. */
 export function sameAccountsAt(confirmed: AccountsSnapshot, current: AccountsSnapshot, slots: readonly number[]): boolean {
   return slots.every((slot) => {
-    const was = confirmed.accounts.find((account) => account.slot === slot);
-    const now = current.accounts.find((account) => account.slot === slot);
+    const was = accountAt(confirmed, slot);
+    const now = accountAt(current, slot);
     if (was === undefined || now === undefined) {
       return was === now;
     }
@@ -143,7 +144,7 @@ export class ManagementService {
     const outcome = await this.gate.run(async (): Promise<ManageOutcome> => {
       let before = this.refresher.getState().snapshot;
       if (confirmedWith !== undefined && !canTrustConfirmed(this.refresher.getState(), confirmedWith, this.now())) {
-        const fresh = await this.refresher.refresh({ trigger: 'manual', requireFresh: true });
+        const fresh = await this.refresher.refresh({ requireFresh: true });
         if (!fresh.ok) {
           return { kind: 'failed', error: fresh.error };
         }
@@ -158,24 +159,22 @@ export class ManagementService {
         return { kind: 'rejected', reason: 'unknown-account' };
       }
       const result = await this.cli.manage(operation);
-      // Refresh even after a failure so every view shows the real state.
-      const refresh = await this.refresher.refresh({
-        trigger: 'manual',
-        requireFresh: true,
-        verifyActive: operation.kind === 'move',
-      });
+      const priorityChange = operation.kind === 'setPriority' || operation.kind === 'clearPriority';
+      const [refresh, read] = await Promise.all([
+        // Refresh even after a failure so every view shows the real state.
+        this.refresher.refresh({ requireFresh: true, verifyActive: operation.kind === 'move' }),
+        result.ok && priorityChange ? this.cli.priorities() : undefined,
+      ]);
       if (!result.ok) {
         return { kind: 'failed', error: result.error };
       }
-      let priorities: readonly PriorityEntry[] | undefined;
+      const priorities = read?.ok === true ? read.value : undefined;
       let verified: ManageOutcome;
       if (!refresh.ok) {
         verified = { kind: 'applied', verification: 'unverified', refreshError: refresh.error };
       } else if (!expectation(refresh.snapshot)) {
         verified = { kind: 'applied', verification: 'mismatch' };
-      } else if (operation.kind === 'setPriority' || operation.kind === 'clearPriority') {
-        const read = await this.cli.priorities();
-        priorities = read.ok ? read.value : undefined;
+      } else if (priorityChange && read !== undefined) {
         verified = read.ok ? priorityVerification(operation, before, refresh.snapshot, read.value) : { kind: 'applied', verification: 'unverified', refreshError: read.error };
       } else {
         verified = { kind: 'applied', verification: 'confirmed' };
@@ -194,7 +193,7 @@ export class ManagementService {
     // `cswap add` makes the stored login the active account in that slot.
     return this.add(
       () => this.cli.addAccount(options),
-      (snapshot, slot) => snapshot.active.slot === slot && snapshot.accounts.some((account) => account.slot === slot),
+      (snapshot, slot) => snapshot.active.slot === slot && accountAt(snapshot, slot) !== undefined,
       true,
     );
   }
@@ -206,7 +205,7 @@ export class ManagementService {
   addToken(token: string, options: { readonly slot?: number; readonly email?: string }): Promise<AddOutcome> {
     return this.add(
       () => this.cli.addToken(token, options),
-      (snapshot, slot) => snapshot.accounts.some((account) => account.slot === slot),
+      (snapshot, slot) => accountAt(snapshot, slot) !== undefined,
       false,
     );
   }
@@ -219,7 +218,7 @@ export class ManagementService {
   ): Promise<AddOutcome> {
     const outcome = await this.gate.run(async (): Promise<AddOutcome> => {
       const result = await run();
-      const refresh = await this.refresher.refresh({ trigger: 'manual', requireFresh: true, verifyActive });
+      const refresh = await this.refresher.refresh({ requireFresh: true, verifyActive });
       if (!result.ok) {
         return { kind: 'failed', error: result.error };
       }
@@ -239,7 +238,6 @@ export class ManagementService {
   dispose(): void {
     this.applied.dispose();
   }
-
 }
 
 /** Checks a priority change against `cswap priority` read back, following the account by identity. */
@@ -249,7 +247,7 @@ function priorityVerification(
   after: AccountsSnapshot,
   entries: readonly PriorityEntry[],
 ): ManageOutcome {
-  const subject = before?.accounts.find((account) => account.slot === operation.slot);
+  const subject = accountAt(before, operation.slot);
   const account = subject === undefined ? undefined : after.accounts.find((candidate) => hasIdentity(candidate, identityOf(subject)));
   // cswap lists every account, 0 included; a tier that cannot be told apart is unverified, never assumed.
   const tier = account === undefined ? undefined : priorityOf(account, entries);

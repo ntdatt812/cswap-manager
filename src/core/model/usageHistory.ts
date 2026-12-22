@@ -1,4 +1,5 @@
-import { displayNameKey } from './displayNames';
+import { displayNameKey, isDisplayNameKey } from './displayNames';
+import { isRecord } from './json';
 import type { AccountsSnapshot } from './types';
 
 const MINUTE_MS = 60_000;
@@ -102,11 +103,8 @@ export function readingsFromSnapshot(snapshot: AccountsSnapshot, now: number): U
  */
 function normalizePoints(points: readonly UsagePoint[], now: number): UsagePoint[] {
   const oldest = now - HISTORY_KEEP_MS;
-  const sorted = points
-    .map((point, order) => ({ point, order }))
-    .filter(({ point }) => point.at >= oldest)
-    .sort((a, b) => a.point.at - b.point.at || a.order - b.order)
-    .map(({ point }) => point);
+  // Sorting keeps the input order of points with the same time.
+  const sorted = points.filter((point) => point.at >= oldest).sort((a, b) => a.at - b.at);
   const kept: UsagePoint[] = [];
   for (const point of sorted) {
     const last = kept[kept.length - 1];
@@ -134,28 +132,9 @@ function capPoints(accounts: Record<string, UsagePoint[]>): Record<string, Usage
   if (total <= HISTORY_MAX_POINTS) {
     return Object.fromEntries(keys.map((key) => [key, accounts[key] ?? []]));
   }
-  const times = keys.flatMap((key) => (accounts[key] ?? []).map((point) => point.at)).sort((a, b) => b - a);
-  const cutoff = times[HISTORY_MAX_POINTS - 1] ?? 0;
-  // Ties at the cutoff time are dropped too, so the total never exceeds the cap.
-  const tied = times.slice(0, HISTORY_MAX_POINTS).filter((at) => at === cutoff).length;
-  let tiesLeft = tied;
-  const capped: Record<string, UsagePoint[]> = {};
-  for (const key of keys) {
-    const points = (accounts[key] ?? []).filter((point) => {
-      if (point.at > cutoff) {
-        return true;
-      }
-      if (point.at === cutoff && tiesLeft > 0) {
-        tiesLeft -= 1;
-        return true;
-      }
-      return false;
-    });
-    if (points.length > 0) {
-      capped[key] = points;
-    }
-  }
-  return capped;
+  const newestFirst = keys.flatMap((key) => accounts[key] ?? []).sort((a, b) => b.at - a.at);
+  const kept = new Set(newestFirst.slice(0, HISTORY_MAX_POINTS));
+  return Object.fromEntries(keys.map((key) => [key, (accounts[key] ?? []).filter((point) => kept.has(point))] as const).filter(([, points]) => points.length > 0));
 }
 
 function build(sources: ReadonlyArray<Readonly<Record<string, readonly UsagePoint[]>>>, now: number): UsageHistory {
@@ -203,16 +182,11 @@ export function addReadings(history: UsageHistory, readings: readonly UsageReadi
   return build([history.accounts, additions], now);
 }
 
-/** Both histories in one (another window may have written the file); `b` wins for readings at the same time. */
-export function mergeUsageHistories(a: UsageHistory, b: UsageHistory, now: number): UsageHistory {
-  return build([a.accounts, b.accounts], now);
-}
-
 function readPercentages(value: unknown): Record<string, number> | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (!isRecord(value)) {
     return undefined;
   }
-  const entries = Object.entries(value as Record<string, unknown>)
+  const entries = Object.entries(value)
     .filter((entry): entry is [string, number] => entry[0].length > 0 && entry[0].length <= MAX_NAME_LENGTH && typeof entry[1] === 'number' && Number.isFinite(entry[1]))
     .filter(([, pct]) => Math.abs(pct) <= MAX_PCT)
     .slice(0, MAX_SERIES);
@@ -220,13 +194,12 @@ function readPercentages(value: unknown): Record<string, number> | undefined {
 }
 
 function readPoint(value: unknown, now: number): UsagePoint | undefined {
-  if (typeof value !== 'object' || value === null) {
+  if (!isRecord(value)) {
     return undefined;
   }
-  const raw = value as Record<string, unknown>;
-  const at = raw['at'];
-  const windows = readPercentages(raw['windows']);
-  const scoped = raw['scoped'] === undefined ? undefined : readPercentages(raw['scoped']);
+  const at = value['at'];
+  const windows = readPercentages(value['windows']);
+  const scoped = readPercentages(value['scoped']);
   if (typeof at !== 'number' || !Number.isSafeInteger(at) || at <= 0 || at > now + HISTORY_MAX_AHEAD_MS || windows === undefined) {
     return undefined;
   }
@@ -244,16 +217,13 @@ export function parseUsageHistory(text: string, now: number): UsageHistory | und
   } catch {
     return undefined;
   }
-  if (typeof root !== 'object' || root === null || (root as Record<string, unknown>)['version'] !== 1) {
-    return undefined;
-  }
-  const accounts = (root as Record<string, unknown>)['accounts'];
-  if (typeof accounts !== 'object' || accounts === null || Array.isArray(accounts)) {
+  const accounts = isRecord(root) && root['version'] === 1 ? root['accounts'] : undefined;
+  if (!isRecord(accounts)) {
     return undefined;
   }
   const read: Record<string, UsagePoint[]> = {};
-  for (const [key, points] of Object.entries(accounts as Record<string, unknown>).slice(0, MAX_ACCOUNTS * 2)) {
-    if (/^[0-9a-f]{16}$/.test(key) && Array.isArray(points)) {
+  for (const [key, points] of Object.entries(accounts).slice(0, MAX_ACCOUNTS * 2)) {
+    if (isDisplayNameKey(key) && Array.isArray(points)) {
       read[key] = points
         .slice(-HISTORY_MAX_POINTS)
         .map((point) => readPoint(point, now))

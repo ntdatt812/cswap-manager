@@ -87,7 +87,7 @@ export class CrossWindowSync implements vscode.Disposable {
     await this.refreshService.whenIdle();
     if (this.tracker.shouldRefresh(signal)) {
       this.logger.info('Another window reports a different active account; refreshing.');
-      await this.refreshService.refresh({ trigger: 'external', requireFresh: true });
+      await this.refreshService.refresh({ requireFresh: true });
     }
   }
 }

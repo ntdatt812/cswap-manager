@@ -1,4 +1,5 @@
 import { defaultTimers, type TimerApi } from './refreshScheduler';
+import { isRecord } from '../model/json';
 
 /**
  * Cross-window "the active account changed" signal. Auto-switch runs in one VS Code window only,
@@ -86,10 +87,10 @@ export function parseActiveSignal(text: string): ActiveSignal | undefined {
   } catch {
     return undefined;
   }
-  if (typeof value !== 'object' || value === null) {
+  if (!isRecord(value)) {
     return undefined;
   }
-  const { slot, at, origin } = value as Record<string, unknown>;
+  const { slot, at, origin } = value;
   const validSlot = slot === null || (typeof slot === 'number' && Number.isInteger(slot) && slot >= 0 && slot < 10_000);
   if (!validSlot || typeof at !== 'number' || !Number.isFinite(at) || typeof origin !== 'string' || origin.length === 0 || origin.length > 200) {
     return undefined;

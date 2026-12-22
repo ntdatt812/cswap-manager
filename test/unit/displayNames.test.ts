@@ -77,7 +77,7 @@ describe('display names', () => {
 
     const model = buildDashboardModel(
       { refreshing: false, snapshot: named, lastSuccessAt: NOW },
-      { now: NOW, thresholds: DEFAULT_THRESHOLDS, t, formatDateTime: String, freshness: { freshness: 'fresh' }, switching: false, describeError: (error) => error.message },
+      { now: NOW, thresholds: DEFAULT_THRESHOLDS, t, formatDateTime: String, freshness: { freshness: 'fresh' }, switching: false, describeError: (error) => error.kind },
     );
     const row = model.rows.find((candidate) => candidate.slot === 2);
     assert.equal(row?.name, 'Cá nhân');
@@ -95,7 +95,7 @@ describe('display names', () => {
       now: () => NOW,
       decorate: (snap) => applyDisplayNames(snap, names),
     });
-    await service.refresh({ trigger: 'manual' });
+    await service.refresh();
     const key = displayNameKey(account(service.getState().snapshot ?? snapshot(), 2)) ?? '';
     names = { [key]: 'Nhà' };
     service.redecorate();

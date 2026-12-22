@@ -1,5 +1,6 @@
 import { hasIdentity, isValidSlot, type AccountIdentity } from '../model/accountPolicy';
 import type { AccountsSnapshot } from '../model/types';
+import { accountAt } from '../model/reconcile';
 import type { NodeModel } from './accountTree';
 
 /** Where a dragged account goes: another account's slot (they trade places), or after the last one. */
@@ -47,7 +48,7 @@ export interface PendingMove {
  * the dragged account, so a refresh that already reflects the move is never swapped back.
  */
 export function previewMove(snapshot: AccountsSnapshot, move: PendingMove): AccountsSnapshot {
-  const dragged = snapshot.accounts.find((account) => account.slot === move.slot);
+  const dragged = accountAt(snapshot, move.slot);
   if (dragged === undefined || !hasIdentity(dragged, move.dragged)) {
     return snapshot;
   }

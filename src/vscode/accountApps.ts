@@ -2,9 +2,9 @@ import * as vscode from 'vscode';
 import type { CswapCli } from '../core/cli/cswapCli';
 import { supportsDesktopAndRemoteControl, type CswapVersionProvider } from '../core/cli/version';
 import type { Account } from '../core/model/types';
+import { accountAt } from '../core/model/reconcile';
 import { slotLabel } from '../core/presentation/accountTree';
-import { sanitizeLabel } from '../core/presentation/statusBar';
-import { neutralizeLinks } from '../core/security/redact';
+import { neutralizeLinks, sanitizeLabel } from '../core/security/redact';
 import type { RefreshService } from '../core/service/refreshService';
 import { confirm } from './confirm';
 import { showCliFailure } from './messages';
@@ -29,7 +29,7 @@ export async function offerCswapUpdate(message: string): Promise<void> {
 }
 
 function account(deps: AccountAppsDependencies, slot: number): Account | undefined {
-  return deps.refreshService.getState().snapshot?.accounts.find((candidate) => candidate.slot === slot);
+  return accountAt(deps.refreshService.getState().snapshot, slot);
 }
 
 /** True (after offering the update) when the installed cswap is older than 1.5. */

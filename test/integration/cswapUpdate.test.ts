@@ -253,13 +253,16 @@ suite('cswap update (fakes, extension host)', () => {
       view.terminal.show(true);
       view.writeLine('header');
       // The extension host's own executable runs as Node with ELECTRON_RUN_AS_NODE.
-      const end = await view.run(process.execPath, ['-e', 'console.log("output"); process.exit(3)'], { cwd: os.tmpdir(), env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
+      const options = { cwd: os.tmpdir(), env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeoutMs: 20_000 };
+      const end = await view.run(process.execPath, ['-e', 'console.log("output"); process.exit(3)'], options);
       assert.deepEqual(end, { kind: 'exited', code: 3 });
       await pause(200);
       assert.equal(view.terminal.exitStatus, undefined, 'still open');
       assert.ok(vscode.window.terminals.includes(view.terminal));
-      const missing = await view.run(path.join(home, 'no-such-program'), [], { cwd: os.tmpdir(), env: process.env });
+      const missing = await view.run(path.join(home, 'no-such-program'), [], options);
       assert.equal(missing.kind, 'not-started');
+      const endless = await view.run(process.execPath, ['-e', 'setInterval(() => undefined, 1000)'], { ...options, timeoutMs: 300 });
+      assert.deepEqual(endless, { kind: 'timeout' }, 'stopped at the time limit');
     } finally {
       view.dispose();
     }

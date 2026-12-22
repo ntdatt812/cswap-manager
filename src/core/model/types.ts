@@ -38,6 +38,8 @@ export interface AccountUsage {
   readonly scoped: readonly ScopedUsage[];
   /** The server refused this account for quota (setup-token probe readings). */
   readonly rejected?: { readonly resetsAt?: string; readonly retryAfterSeconds?: number };
+  /** Where the reading comes from when not the usage API: `headers` for a setup-token probe, which can lack windows. */
+  readonly source?: string;
 }
 
 export interface PlanInfo {

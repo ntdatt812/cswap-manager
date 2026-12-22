@@ -1,19 +1,22 @@
 import * as vscode from 'vscode';
 import type { SwitchTarget } from '../core/cli/cswapCli';
 import type { Account, AccountsSnapshot } from '../core/model/types';
-import { canSignInAgain, needsSignIn } from '../core/presentation/accountActions';
+import { accountsNeedingSignIn, canSignInAgain, needsSignIn } from '../core/model/accountPolicy';
+import { accountAt } from '../core/model/reconcile';
 import { accountName, slotLabel } from '../core/presentation/accountTree';
 import { sessionsAfterSwitchText } from '../core/presentation/quickSettings';
 import { buildQuickSwitchItems, colouredPickerIcon, strategyTarget, type QuickSwitchAction, type QuickSwitchItemModel } from '../core/presentation/quickSwitch';
-import { sanitizeLabel } from '../core/presentation/statusBar';
-import { neutralizeLinks, redactText } from '../core/security/redact';
-import { assessFreshness, type RefreshService } from '../core/service/refreshService';
+import { neutralizeLinks, redactText, sanitizeLabel } from '../core/security/redact';
+import type { AutoSwitchService } from '../core/service/autoSwitchService';
+import { canTrustConfirmed, sameAccountsAt } from '../core/service/managementService';
+import { assessFreshness, type RefreshResult, type RefreshService } from '../core/service/refreshService';
 import type { SwitchOutcome, SwitchService } from '../core/service/switchService';
 import type { ExtensionConfiguration } from './configuration';
 import { confirm } from './confirm';
-import { describeCliError, describeNoSwitchReason, errorReason } from './messages';
+import { describeCliError, describeNoSwitchReason, showBusy } from './messages';
 import { presentationOptions, t } from './presentation';
 import { pickOne } from './quickPick';
+import { showSaveFailed } from './settingErrors';
 
 export interface SwitchFlowDependencies {
   readonly refreshService: RefreshService;
@@ -22,8 +25,8 @@ export interface SwitchFlowDependencies {
   readonly homeDir: string;
   /** Where the coloured picker icons are shipped; plain icons without it. */
   readonly context?: Pick<vscode.ExtensionContext, 'extensionUri'>;
-  /** cswap's `claude.disableAccountDialog`, when known: open sessions carry on after a switch. */
-  readonly sessionsCarryOn?: () => boolean | undefined;
+  /** cswap's settings: what open sessions do after a switch, and which per-model limits count. */
+  readonly autoSwitch: Pick<AutoSwitchService, 'knownRules'>;
 }
 
 /**
@@ -47,7 +50,8 @@ interface ActionItem extends vscode.QuickPickItem {
 }
 
 function findAccount(deps: SwitchFlowDependencies, slot: number): Account | undefined {
-  return deps.refreshService.getState().snapshot?.accounts.find((account) => account.slot === slot);
+  const { snapshot } = deps.refreshService.getState();
+  return snapshot === undefined ? undefined : accountAt(snapshot, slot);
 }
 
 function targetLabel(deps: SwitchFlowDependencies, target: SwitchTarget): string {
@@ -58,16 +62,20 @@ function targetLabel(deps: SwitchFlowDependencies, target: SwitchTarget): string
   return account === undefined ? t('slot {0}', target.slot) : t('slot {0} ({1})', target.slot, accountName(account, t));
 }
 
+/** The question only words its detail after cswap's settings, so it does not wait longer than this for them. */
+const RULES_WAIT_MS = 3_000;
+
 async function confirmSwitch(deps: SwitchFlowDependencies, target: SwitchTarget): Promise<boolean> {
   if (!deps.configuration.confirmSwitch()) {
     return true;
   }
+  const rules = await Promise.race([deps.autoSwitch.knownRules(), new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), RULES_WAIT_MS))]);
   const proceed = t('Switch');
   const always = t("Switch, don't ask again");
   const choice = await confirm(
     {
       question: neutralizeLinks(t('Switch Claude Code to {0}?', targetLabel(deps, target))),
-      detail: `${t('cswap replaces the active Claude Code login.')} ${sessionsAfterSwitchText(deps.sessionsCarryOn?.(), t)}`,
+      detail: `${t('cswap replaces the active Claude Code login.')} ${sessionsAfterSwitchText(rules?.disableAccountDialog, t)}`,
     },
     proceed,
     always,
@@ -78,7 +86,7 @@ async function confirmSwitch(deps: SwitchFlowDependencies, target: SwitchTarget)
       vscode.window.setStatusBarMessage(t('Cswap: switching without asking from now on. Turn it back on in Cswap Settings.'), 10_000);
     } catch (error) {
       // The switch the user asked for still goes ahead; only the preference was not saved.
-      void vscode.window.showWarningMessage(neutralizeLinks(t('The setting could not be saved: {0}', errorReason(error, deps.homeDir))));
+      showSaveFailed(error);
     }
   }
   return choice === proceed || choice === always;
@@ -99,10 +107,15 @@ function report(deps: SwitchFlowDependencies, outcome: SwitchOutcome): void {
   const warn = (text: string) => void vscode.window.showWarningMessage(neutralizeLinks(text));
   switch (outcome.kind) {
     case 'busy':
-      info(t('Another cswap operation is in progress. Try again when it finishes.'));
+      showBusy();
       return;
     case 'rejected':
-      warn(t('The account in that slot changed after you confirmed. Nothing was switched; check the list and try again.'));
+      if (outcome.reason === 'account-changed') {
+        warn(t('The account in that slot has changed. Nothing was switched; check the list and try again.'));
+      } else if (outcome.reason === 'not-read') {
+        warn(t('The accounts could not be read again, so nothing was switched: {0}', describeCliError(outcome.error)));
+      }
+      // `needs-sign-in` is answered by runSwitch, with the way to sign in.
       return;
     case 'switched': {
       const slot = outcome.result.to?.slot ?? outcome.verification.activeSlot;
@@ -127,18 +140,30 @@ function report(deps: SwitchFlowDependencies, outcome: SwitchOutcome): void {
   }
 }
 
+/** A switch is being decided on: reading the accounts or asking. A second click must not queue another one behind it. */
+let deciding = false;
+
 export async function runSwitch(deps: SwitchFlowDependencies, requested: SwitchTarget): Promise<SwitchOutcome | undefined> {
-  if (deps.switchService.isSwitching()) {
+  if (deciding || deps.switchService.isSwitching()) {
     report(deps, { kind: 'busy' });
     return { kind: 'busy' };
   }
+  deciding = true;
+  try {
+    return await decideAndSwitch(deps, requested);
+  } finally {
+    deciding = false;
+  }
+}
+
+async function decideAndSwitch(deps: SwitchFlowDependencies, requested: SwitchTarget): Promise<SwitchOutcome | undefined> {
   // The state the user sees while confirming; the switch is refused if that slot changes meanwhile.
-  const confirmedWith = deps.refreshService.getState().snapshot;
-  const target = signedInTarget(requested, confirmedWith, deps);
-  if (target === undefined) {
+  const confirmedWith = await accountsToDecideOn(deps, requested);
+  const target = confirmedWith === undefined ? undefined : await signedInTarget(requested, confirmedWith, deps);
+  if (confirmedWith === undefined || target === undefined) {
     return undefined;
   }
-  if (target.kind === 'slot' && confirmedWith?.active.slot === target.slot) {
+  if (target.kind === 'slot' && confirmedWith.active.slot === target.slot) {
     void vscode.window.showInformationMessage(t('Slot {0} is already the active account.', target.slot));
     return undefined;
   }
@@ -149,8 +174,51 @@ export async function runSwitch(deps: SwitchFlowDependencies, requested: SwitchT
     { location: vscode.ProgressLocation.Notification, title: neutralizeLinks(t('Cswap: switching to {0}…', targetLabel(deps, target))) },
     () => deps.switchService.switch(target, confirmedWith),
   );
+  if (outcome.kind === 'rejected' && outcome.reason === 'needs-sign-in') {
+    // The login stopped working after the confirmation. A strategy is worked out again on what was just read.
+    if (target.kind === 'strategy') {
+      return decideAndSwitch(deps, requested);
+    }
+    const account = findAccount(deps, target.slot);
+    if (account !== undefined) {
+      void offerSignIn(account);
+    }
+  }
   report(deps, outcome);
   return outcome;
+}
+
+function readAccounts(deps: SwitchFlowDependencies): Thenable<RefreshResult> {
+  return vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: t('Cswap: refreshing accounts…') }, () => deps.refreshService.refresh());
+}
+
+/**
+ * The accounts a switch is decided on. Those already loaded will do when they are recent, or when they
+ * let the switch go ahead: the switch service reads them again after the confirmation. A strategy, or a
+ * switch they would refuse ("already active", "needs signing in again"), needs a current read.
+ * Undefined, after saying so, when that read failed or shows another account in the slot asked for.
+ */
+async function accountsToDecideOn(deps: SwitchFlowDependencies, requested: SwitchTarget): Promise<AccountsSnapshot | undefined> {
+  const state = deps.refreshService.getState();
+  const { snapshot } = state;
+  const now = Date.now();
+  if (snapshot !== undefined) {
+    const account = requested.kind === 'slot' ? accountAt(snapshot, requested.slot) : undefined;
+    const goesAhead = account !== undefined && account.slot !== snapshot.active.slot && !needsSignIn(account, now);
+    if (goesAhead || canTrustConfirmed(state, snapshot, now)) {
+      return snapshot;
+    }
+  }
+  const read = await readAccounts(deps);
+  if (!read.ok) {
+    report(deps, { kind: 'rejected', reason: 'not-read', error: read.error });
+    return undefined;
+  }
+  if (snapshot !== undefined && requested.kind === 'slot' && !sameAccountsAt(snapshot, read.snapshot, [requested.slot])) {
+    report(deps, { kind: 'rejected', reason: 'account-changed' });
+    return undefined;
+  }
+  return read.snapshot;
 }
 
 /**
@@ -159,23 +227,22 @@ export async function runSwitch(deps: SwitchFlowDependencies, requested: SwitchT
  * and stop. cswap's strategies do not skip such accounts either, so while there are any the
  * extension picks the strategy's slot itself (`strategyTarget`).
  */
-function signedInTarget(requested: SwitchTarget, snapshot: AccountsSnapshot | undefined, deps: SwitchFlowDependencies): SwitchTarget | undefined {
-  if (snapshot === undefined) {
-    return requested;
-  }
+async function signedInTarget(requested: SwitchTarget, snapshot: AccountsSnapshot, deps: SwitchFlowDependencies): Promise<SwitchTarget | undefined> {
   const now = Date.now();
+  const unusable = accountsNeedingSignIn(snapshot, now);
   if (requested.kind === 'slot') {
-    const account = snapshot.accounts.find((candidate) => candidate.slot === requested.slot);
-    if (account !== undefined && snapshot.active.slot !== account.slot && needsSignIn(account, now)) {
+    const account = unusable.find((candidate) => candidate.slot === requested.slot);
+    if (account !== undefined) {
       void offerSignIn(account);
       return undefined;
     }
     return requested;
   }
-  if (!snapshot.accounts.some((account) => account.slot !== snapshot.active.slot && needsSignIn(account, now))) {
+  if (unusable.length === 0) {
     return requested;
   }
-  const pick = strategyTarget(snapshot, requested.strategy, presentationOptions(deps.configuration));
+  const rules = await deps.autoSwitch.knownRules();
+  const pick = strategyTarget(snapshot, requested.strategy, now, rules?.model);
   switch (pick.kind) {
     case 'switch':
       return { kind: 'slot', slot: pick.slot };
@@ -211,10 +278,7 @@ async function ensureData(deps: SwitchFlowDependencies): Promise<boolean> {
   if (freshness.freshness === 'fresh') {
     return true;
   }
-  const result = await vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Window, title: t('Cswap: refreshing accounts…') },
-    () => deps.refreshService.refresh({ trigger: 'manual' }),
-  );
+  const result = await readAccounts(deps);
   if (!result.ok && result.snapshot === undefined) {
     void vscode.window.showErrorMessage(describeCliError(result.error));
     return false;
@@ -268,7 +332,7 @@ export async function runQuickSwitch(deps: SwitchFlowDependencies): Promise<Swit
     return undefined;
   }
   if (action.kind === 'signIn') {
-    const account = snapshot.accounts.find((candidate) => candidate.slot === action.slot);
+    const account = accountAt(snapshot, action.slot);
     if (account !== undefined && canSignInAgain(account)) {
       void vscode.commands.executeCommand('cswapManager.signInAgain', { slot: action.slot });
     } else if (account !== undefined) {

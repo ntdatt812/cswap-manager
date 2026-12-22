@@ -161,8 +161,7 @@ h4 {
 }
 
 .actions,
-.card-actions,
-.account-actions {
+.card-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
@@ -181,7 +180,7 @@ h4 {
   white-space: nowrap;
 }
 
-.button:hover:not(:disabled, [aria-disabled='true']) {
+.button:hover:not([aria-disabled='true']) {
   background: var(--vscode-button-hoverBackground);
 }
 
@@ -190,7 +189,7 @@ h4 {
   background: var(--vscode-button-secondaryBackground);
 }
 
-.button.secondary:hover:not(:disabled, [aria-disabled='true']) {
+.button.secondary:hover:not([aria-disabled='true']) {
   background: var(--vscode-button-secondaryHoverBackground);
 }
 
@@ -200,7 +199,7 @@ h4 {
   border-color: var(--border);
 }
 
-.button.ghost:hover:not(:disabled, [aria-disabled='true']) {
+.button.ghost:hover:not([aria-disabled='true']) {
   background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
 }
 
@@ -215,7 +214,6 @@ h4 {
   font-weight: 600;
 }
 
-.button:disabled,
 .button[aria-disabled='true'] {
   opacity: 0.5;
   cursor: default;
@@ -306,12 +304,12 @@ h4 {
   white-space: nowrap;
 }
 
-.link-action:hover:not(:disabled) {
+.link-action:hover:not([aria-disabled='true']) {
   color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground));
   text-decoration: underline;
 }
 
-.link-action:disabled {
+.link-action[aria-disabled='true'] {
   opacity: 0.5;
   cursor: default;
 }
@@ -338,10 +336,6 @@ h4 {
   border-top: none;
 }
 
-.manage-value {
-  min-width: 0;
-}
-
 .manage-actions {
   display: flex;
   gap: 12px;
@@ -365,13 +359,6 @@ h4 {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-}
-
-.big-value {
-  font-size: 1.6em;
-  font-weight: 600;
-  line-height: 1.2;
-  font-variant-numeric: tabular-nums;
 }
 
 .card-actions {
@@ -510,10 +497,6 @@ h4 {
   margin-left: -1px;
   background: var(--vscode-editor-foreground);
   opacity: 0.8;
-}
-
-.bar.thick {
-  height: 9px;
 }
 
 .bar-fill {
@@ -1010,10 +993,6 @@ button.timeline-row:focus-visible {
   border-bottom: 1px solid var(--border);
 }
 
-.detail-section h4 {
-  margin-top: 10px;
-}
-
 .note {
   margin: 0 0 8px;
   padding: 6px 10px;
@@ -1072,19 +1051,11 @@ button.timeline-row:focus-visible {
   margin-bottom: 8px;
 }
 
-.fold.manage .account-actions {
-  padding-top: 2px;
-}
-
 .placeholder {
   margin: 0;
 }
 
 /* ---- Token counts (cswap tokens) ---- */
-
-.tokens-panel h2 {
-  margin: 0;
-}
 
 .token-controls,
 .segmented {
@@ -1153,10 +1124,6 @@ table.tokens tbody tr:last-child td {
 
 table.tokens tr.total td {
   font-weight: 600;
-}
-
-.tokens-panel .fold {
-  margin-top: 8px;
 }
 
 .tokens-panel > .token-status:empty {

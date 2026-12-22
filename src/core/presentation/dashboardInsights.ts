@@ -1,7 +1,10 @@
 import type { CapacityOverview, Insight, TimelineItem } from '../../shared/dashboardProtocol';
 import type { Account, AccountsSnapshot } from '../model/types';
+import { needsSignIn } from '../model/accountPolicy';
+import { activeAccount } from '../model/reconcile';
 import { accountLevel, accountName, hasUnavailableUsage, loginDue, slotLabel, type PresentationOptions } from './accountTree';
-import { compactDuration, epochOf, formatPercent, usageLevel } from './format';
+import { compactDuration, formatPercent, usageLevel, fullestWindow, futureResets, planWindows, clamp } from './format';
+import { accountsToSignIn, inUse, canTakeOver } from './readiness';
 
 /** How far ahead the reset timeline looks. */
 export const TIMELINE_HORIZON_MS = 7 * 24 * 60 * 60 * 1000;
@@ -16,14 +19,13 @@ export interface InsightOptions extends PresentationOptions {
 
 /** Usage of the window that limits the account (its fullest rate window). */
 export function limitingPct(account: Account): number | undefined {
-  const values = (account.usage?.windows ?? []).map((window) => window.pct).filter((pct): pct is number => pct !== undefined);
-  return values.length === 0 ? undefined : Math.max(...values);
+  return fullestWindow(account)?.pct;
 }
 
 /** Quota left on the limiting window, 0–100; undefined when unknown. */
 export function remainingPct(account: Account): number | undefined {
   const used = limitingPct(account);
-  return used === undefined ? undefined : Math.min(100, Math.max(0, 100 - used));
+  return used === undefined ? undefined : clamp(100 - used, 0, 100);
 }
 
 /**
@@ -35,48 +37,56 @@ export function nextReset(account: Account, now: number): number | undefined {
   if (used === undefined) {
     return undefined;
   }
-  const resets = (account.usage?.windows ?? [])
-    .filter((window) => window.pct === used)
-    .map((window) => epochOf(window.resetsAt))
-    .filter((epoch): epoch is number => epoch !== undefined && epoch > now);
+  const resets = futureResets(planWindows(account.usage).filter((window) => window.pct === used), now);
   return resets.length === 0 ? undefined : Math.max(...resets);
 }
 
-/** An account worth switching to: in rotation, usage known, not at its limit, not refused. */
-function usable(account: Account, options: PresentationOptions): boolean {
-  return (
-    account.disabled !== true &&
-    account.plan?.expired !== true &&
-    account.usage?.rejected === undefined &&
-    !hasUnavailableUsage(account) &&
-    remainingPct(account) !== undefined &&
-    accountLevel(account, options.thresholds) !== 'critical'
-  );
+/** An account worth suggesting: it can take over, its quota left is known, and it is not almost used up itself. */
+function worthSwitchingTo(account: Account, options: PresentationOptions): boolean {
+  return canTakeOver(account, options.now) && remainingPct(account) !== undefined && accountLevel(account, options.thresholds) !== 'critical';
 }
 
 const label = (account: Account, options: PresentationOptions) => slotLabel(account, options.t);
 
-function reloginInsight(snapshot: AccountsSnapshot, options: PresentationOptions): Insight | undefined {
+/** Accounts that cannot be used without a new sign-in, with the button that does it, and logins about to expire. */
+function loginInsights(snapshot: AccountsSnapshot, options: PresentationOptions): Insight[] {
   const { t, now } = options;
-  const due = snapshot.accounts
-    .map((account) => ({ account, due: loginDue(account, now), required: account.usageStatus === 'relogin_required' }))
-    .filter((entry) => entry.due !== undefined || entry.required)
-    .sort((a, b) => (a.due?.expiresAt ?? 0) - (b.due?.expiresAt ?? 0));
-  if (due.length === 0) {
-    return undefined;
-  }
-  const lapsed = due.some((entry) => entry.required || entry.due?.expired === true);
-  const slots = due.map((entry) => `#${entry.account.slot}`).join(', ');
-  const soonest = due.find((entry) => entry.due !== undefined && !entry.due.expired)?.due;
-  return {
-    id: 'relogin',
-    tone: lapsed ? 'error' : 'warning',
-    title: lapsed ? t('Re-login needed') : t('Re-login due soon'),
-    text:
-      soonest === undefined
-        ? t('{0}: log in again with /login in Claude Code; the extension then stores the new login.', slots)
-        : t('{0}: the stored login expires in {1}. Log in again with /login in Claude Code; the extension then stores the new login.', slots, compactDuration(soonest.expiresAt - now)),
-  };
+  const slots = (accounts: readonly Account[]) => accounts.map((account) => `#${account.slot}`).join(', ');
+  const lapsed = accountsToSignIn(snapshot, now);
+  const soon = snapshot.accounts
+    .flatMap((account) => {
+      const due = loginDue(account, now);
+      return due === undefined || !inUse(account, snapshot) || needsSignIn(account, now) ? [] : [{ account, expiresAt: due.expiresAt }];
+    })
+    .sort((a, b) => a.expiresAt - b.expiresAt);
+  const [first] = soon;
+  return [
+    ...(lapsed.length === 0
+      ? []
+      : [
+          {
+            id: 'relogin' as const,
+            tone: 'error' as const,
+            title: t('Needs signing in again'),
+            text: t('{0} cannot be used until signed in to again. Signing in again does not switch accounts.', slots(lapsed)),
+            actionLabel: t('Sign In Again'),
+          },
+        ]),
+    ...(first === undefined
+      ? []
+      : [
+          {
+            id: 'relogin-soon' as const,
+            tone: 'warning' as const,
+            title: t('Re-login due soon'),
+            text: t(
+              '{0}: the stored login expires in {1}. Log in again with /login in Claude Code; the extension then stores the new login.',
+              slots(soon.map((entry) => entry.account)),
+              compactDuration(first.expiresAt - now),
+            ),
+          },
+        ]),
+  ];
 }
 
 /**
@@ -86,8 +96,9 @@ function reloginInsight(snapshot: AccountsSnapshot, options: PresentationOptions
 export function buildInsights(snapshot: AccountsSnapshot, options: PresentationOptions): Insight[] {
   const { t, now } = options;
   const insights: Insight[] = [];
-  const active = snapshot.accounts.find((account) => account.slot === snapshot.active.slot);
-  const others = snapshot.accounts.filter((account) => account !== active && usable(account, options));
+  const logins = loginInsights(snapshot, options);
+  const active = activeAccount(snapshot);
+  const others = snapshot.accounts.filter((account) => account !== active && worthSwitchingTo(account, options));
   const byHeadroom = [...others].sort((a, b) => (remainingPct(b) ?? 0) - (remainingPct(a) ?? 0) || a.slot - b.slot);
 
   let suggested: number | undefined;
@@ -152,7 +163,7 @@ export function buildInsights(snapshot: AccountsSnapshot, options: PresentationO
       });
     }
 
-    if (insights.length === 0 && activeLeft !== undefined) {
+    if (insights.length === 0 && logins.length === 0 && activeLeft !== undefined) {
       insights.push({
         id: 'all-good',
         tone: 'ok',
@@ -162,11 +173,7 @@ export function buildInsights(snapshot: AccountsSnapshot, options: PresentationO
     }
   }
 
-  const relogin = reloginInsight(snapshot, options);
-  if (relogin !== undefined) {
-    insights.push(relogin);
-  }
-  return insights;
+  return [...insights, ...logins];
 }
 
 /** Quota left across accounts in rotation with known usage, counted in full accounts. */
@@ -203,7 +210,7 @@ export function buildTimeline(snapshot: AccountsSnapshot, options: PresentationO
         name: accountName(account, t),
         active: account.slot === snapshot.active.slot,
         whenText: t('in {0}', compactDuration(at - now)),
-        position: Math.min(100, Math.max(0, ((at - now) / TIMELINE_HORIZON_MS) * 100)),
+        position: clamp(((at - now) / TIMELINE_HORIZON_MS) * 100, 0, 100),
         remainingText: left === undefined ? t('usage unknown') : t('{0} left', formatPercent(left)),
         level: accountLevel(account, options.thresholds),
       };

@@ -9,7 +9,6 @@ import {
   HISTORY_MAX_AHEAD_MS,
   HISTORY_MAX_POINTS,
   addReadings,
-  mergeUsageHistories,
   parseUsageHistory,
   pointValue,
   readingsFromSnapshot,
@@ -138,11 +137,10 @@ describe('addReadings', () => {
   });
 });
 
-describe('mergeUsageHistories, parse and serialize', () => {
-  it('merges what another window wrote with the new readings', () => {
+describe('parse and serialize', () => {
+  it('adds the new readings to what another window wrote', () => {
     const disk = addReadings(EMPTY_USAGE_HISTORY, [reading(NOW - 2 * HOUR, 10), reading(NOW - HOUR, 20, 'bbbbbbbbbbbbbbbb')], NOW);
-    const mine = addReadings(EMPTY_USAGE_HISTORY, [reading(NOW - 90 * MINUTE, 15), reading(NOW, 30)], NOW);
-    const merged = mergeUsageHistories(disk, mine, NOW);
+    const merged = addReadings(disk, [reading(NOW - 90 * MINUTE, 15), reading(NOW, 30)], NOW);
     assert.deepEqual(times(merged), [-120, -90, 0]);
     assert.deepEqual(times(merged, 'bbbbbbbbbbbbbbbb'), [-60]);
   });
@@ -251,7 +249,7 @@ describe('dashboard: Last 7 days', () => {
     formatDateTime: (epoch) => new Date(epoch).toISOString(),
     freshness: { freshness: 'fresh' },
     switching: false,
-    describeError: (error) => error.message,
+    describeError: (error) => error.kind,
     ...(usageHistory === undefined ? {} : { usageHistory }),
   });
   const subject = account({ usage: { windows: [{ key: 'fiveHour', pct: 70 }, { key: 'sevenDay', pct: 40 }], scoped: [] } });

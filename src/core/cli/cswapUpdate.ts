@@ -1,9 +1,8 @@
-import * as path from 'node:path';
 import { isRecord } from '../model/json';
 import { neutralizeLinks, redactLine } from '../security/redact';
 import { cliEnvironment } from './cswapCli';
 import { locateTool } from './cswapInstall';
-import { readEnv, type ResolverEnvironment } from './executableResolver';
+import { readEnv, pathApi, type ResolverEnvironment } from './executableResolver';
 import type { ProcessResult } from './processRunner';
 import { parseCliVersion, upgradeTested, type CliVersion } from './version';
 
@@ -12,6 +11,8 @@ export const PYPI_URL = 'https://pypi.org/pypi/claude-swap/json';
 
 /** Longest an upgrade may run before it is stopped. */
 export const UPGRADE_TIMEOUT_MS = 5 * 60_000;
+/** The same in a terminal, where the user sees it work and can close it: often the way out after a slow one was stopped. */
+export const TERMINAL_UPGRADE_TIMEOUT_MS = 15 * 60_000;
 /** stdout cap for the upgrade; installers print a few lines, so reaching it means something is wrong. */
 export const UPGRADE_MAX_OUTPUT_BYTES = 1024 * 1024;
 
@@ -88,10 +89,6 @@ export function upgradeTool(executablePath: string, installed: InstalledWith): U
 /** The upgrade command by program name, for a user who runs it in a terminal of their own. */
 export function upgradeCommandByName(tool: UpgradeTool): string {
   return [tool, ...UPGRADE_ARGS[tool]].join(' ');
-}
-
-function pathApi(platform: NodeJS.Platform): path.PlatformPath {
-  return platform === 'win32' ? path.win32 : path.posix;
 }
 
 /**

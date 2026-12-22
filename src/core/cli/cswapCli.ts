@@ -1,12 +1,12 @@
-import { isValidSlot, parseThreshold } from '../model/accountPolicy';
+import { isValidSlot, parseThreshold, isTokenPlaceholder } from '../model/accountPolicy';
 import { parsePriority, parsePriorityList, type PriorityEntry } from '../model/priorities';
 import { parseMappingList, type MappingEntry } from '../model/mappings';
-import { buildTickResult, parseAutoSwitchRules, type AutoSwitchRules, type AutoTickResult } from '../model/autoSwitch';
-import { AUTO_SWITCH_RULE_KEYS, autoSwitchRuleArgs, type AutoSwitchRuleKey, type AutoSwitchRuleUpdate } from './autoSwitchRules';
+import { buildTickResult, findEvent, parseAutoEvents, parseAutoSwitchRules, type AutoSwitchRules, type AutoTickResult } from '../model/autoSwitch';
+import { AUTO_SWITCH_RULE_KEYS, autoSwitchRuleArgs, type AutoSwitchRuleKey } from './autoSwitchRules';
 import { parseErrorEnvelope, parseListOutput, parseStatusOutput, parseSwitchOutput, type ParseResult } from '../model/parsers';
 import { parseTokenReport, tokensArgs, type TokenReport } from '../model/tokens';
 import type { ListPayload, StatusPayload, SwitchResult } from '../model/types';
-import { redactLine, redactText } from '../security/redact';
+import { redactLine, redactText, stripAnsi } from '../security/redact';
 import {
   cliError,
   errorKindForProcessFailure,
@@ -95,14 +95,14 @@ export function parseAddOutput(stdout: string): ParseResult<AddResult> {
   if (/\bCancelled\b/.test(stdout)) {
     return { ok: true, value: { kind: 'cancelled' } };
   }
-  return { ok: false, reason: 'unexpected-shape', message: 'cswap add did not report a result.' };
+  return { ok: false, reason: 'unexpected-shape' };
 }
 
 /** `cswap remove` prints this on success; a prompt that was not confirmed prints "Cancelled". */
 export function parseRemoveOutput(stdout: string): ParseResult<void> {
   return /Removed Account-\d+/.test(stdout)
     ? { ok: true, value: undefined }
-    : { ok: false, reason: 'unexpected-shape', message: 'cswap did not confirm the removal.' };
+    : { ok: false, reason: 'unexpected-shape' };
 }
 
 /**
@@ -124,16 +124,12 @@ export function addArgs(options: { readonly slot?: number }): readonly string[] 
 export type SignInMethod = 'link' | 'browser' | 'sso';
 export const SIGN_IN_METHODS: readonly SignInMethod[] = ['link', 'browser', 'sso'];
 
-export function isSignInMethod(value: unknown): value is SignInMethod {
-  return typeof value === 'string' && (SIGN_IN_METHODS as readonly string[]).includes(value);
-}
-
 /**
  * An address `--email` may pre-fill: a plain address that cannot be read as a flag. The placeholder
  * addresses cswap gives token accounts (`…@token.local`) are not real ones.
  */
 export function isPrefillEmail(email: string | undefined): email is string {
-  return email !== undefined && email.length <= 254 && /^[A-Za-z0-9._%+'][A-Za-z0-9._%+'-]*@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(email) && !/@token\.local$/i.test(email);
+  return email !== undefined && email.length <= 254 && /^[A-Za-z0-9._%+'][A-Za-z0-9._%+'-]*@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(email) && !isTokenPlaceholder(email);
 }
 
 /**
@@ -178,9 +174,9 @@ export interface DesktopFolder {
  * `  2: <email>  never opened`. The email is not kept.
  */
 export function parseDesktopList(stdout: string): ParseResult<DesktopFolder[]> {
-  const text = stdout.replace(/\u001b\[[0-9;]*m/g, '');
+  const text = stripAnsi(stdout);
   if (!/Claude Desktop windows:/.test(text)) {
-    return /No accounts are managed yet/.test(text) ? { ok: true, value: [] } : { ok: false, reason: 'unexpected-shape', message: 'cswap desktop did not list the windows.' };
+    return /No accounts are managed yet/.test(text) ? { ok: true, value: [] } : { ok: false, reason: 'unexpected-shape' };
   }
   const folders: DesktopFolder[] = [];
   for (const line of text.split(/\r?\n/)) {
@@ -203,7 +199,7 @@ export type DesktopDeleteResult = 'deleted' | 'no-folder';
 
 /** What `cswap desktop <slot> --delete` printed once answered "y". */
 export function parseDesktopDeleteOutput(stdout: string): ParseResult<DesktopDeleteResult> {
-  const text = stdout.replace(/\u001b\[[0-9;]*m/g, '');
+  const text = stripAnsi(stdout);
   if (/has no Claude Desktop folder/.test(text)) {
     return { ok: true, value: 'no-folder' };
   }
@@ -211,7 +207,7 @@ export function parseDesktopDeleteOutput(stdout: string): ParseResult<DesktopDel
   if (/\bDeleted \S/.test(text)) {
     return { ok: true, value: 'deleted' };
   }
-  return { ok: false, reason: 'unexpected-shape', message: 'cswap did not confirm the deletion.' };
+  return { ok: false, reason: 'unexpected-shape' };
 }
 
 /** `cswap desktop <slot>`: opens that account's Claude Desktop window, or brings it forward (cswap 1.5). */
@@ -237,7 +233,7 @@ export type DesktopOpenResult =
 
 /** Reads the lines `cswap desktop <slot>` prints (cswap 1.5 `cli._desktop_command`). */
 export function parseDesktopOutput(stdout: string): ParseResult<DesktopOpenResult> {
-  const text = stdout.replace(/\u001b\[[0-9;]*m/g, '');
+  const text = stripAnsi(stdout);
   if (/Claude Desktop window of .+ is already open/.test(text)) {
     return { ok: true, value: { kind: 'already-open' } };
   }
@@ -245,7 +241,7 @@ export function parseDesktopOutput(stdout: string): ParseResult<DesktopOpenResul
   if (firstUse || /Opened the Claude Desktop window of /.test(text)) {
     return { ok: true, value: { kind: 'opened', firstUse, otherAccount: /\bLast signed in as /.test(text) } };
   }
-  return { ok: false, reason: 'unexpected-shape', message: 'cswap desktop did not report a result.' };
+  return { ok: false, reason: 'unexpected-shape' };
 }
 
 export type TokenKind = 'setup-token' | 'api-key';
@@ -404,15 +400,15 @@ function fromStderr<T>(parse: (stderr: string) => ParseResult<T>): OutputParser<
 }
 
 /** A text parser's result, or `unexpected-shape` when the output was not recognised. */
-function recognised<T>(value: T | undefined, command: string): ParseResult<T> {
-  return value === undefined ? { ok: false, reason: 'unexpected-shape', message: `${command} output was not recognised.` } : { ok: true, value };
+function recognised<T>(value: T | undefined): ParseResult<T> {
+  return value === undefined ? { ok: false, reason: 'unexpected-shape' } : { ok: true, value };
 }
 
 interface ExecuteOptions {
   readonly signal?: AbortSignal;
   readonly mutating?: boolean;
-  /** Non-zero exit codes that are normal outcomes (e.g. `auto --once`: 1 error, 2 no action, 3 blocked). */
-  readonly acceptExitCodes?: readonly number[];
+  /** Whether a non-zero exit is a normal outcome of the command rather than a failure. */
+  readonly acceptsExit?: (exitCode: number, stdout: string) => boolean;
   /** Lower bound for the timeout (a real auto-switch tick may legitimately take long). */
   readonly minTimeoutMs?: number;
   /** Answer for a CLI prompt, written to stdin (see ProcessRunOptions.input). */
@@ -422,7 +418,7 @@ interface ExecuteOptions {
 function parseVersionOutput(stdout: string): ParseResult<CliVersion> {
   const version = parseCliVersion(stdout);
   return version === undefined
-    ? { ok: false, reason: 'invalid-json', message: 'Unrecognized version output.' }
+    ? { ok: false, reason: 'invalid-json' }
     : { ok: true, value: version };
 }
 
@@ -453,11 +449,19 @@ export class CswapCli {
    */
   autoTick(options: { readonly dryRun: boolean }): Promise<CliOutcome<AutoTickResult>> {
     const args = options.dryRun ? ['auto', '--once', '--json', '--dry-run'] : ['auto', '--once', '--json'];
-    return this.execute('auto', args, (stdout, exitCode) => ({ ok: true, value: buildTickResult(stdout, exitCode, options.dryRun) }), {
+    const parse: OutputParser<AutoTickResult> = (stdout, exitCode) => {
+      const result = buildTickResult(stdout, exitCode);
+      // "Would switch" without a readable switch says nothing. After a real tick the caller looks at the accounts instead.
+      const unreadable = options.dryRun && result.outcome === 'switched' && findEvent(result, 'switch') === undefined;
+      return recognised(unreadable ? undefined : result);
+    };
+    return this.execute('auto', args, parse, {
       mutating: !options.dryRun,
       // A real tick may switch credentials: only a long safety timeout may stop it.
       ...(options.dryRun ? {} : { minTimeoutMs: AUTO_TICK_MIN_TIMEOUT_MS }),
-      acceptExitCodes: [1, 2, 3],
+      // 1 error, 2 no action, 3 blocked, always with events: cswap also ends with 1 or 2 when the command itself
+      // failed (an error before the check, arguments it does not know), and then it prints none.
+      acceptsExit: (exitCode, stdout) => [1, 2, 3].includes(exitCode) && parseAutoEvents(stdout).length > 0,
     });
   }
 
@@ -466,17 +470,14 @@ export class CswapCli {
     return this.execute(
       'config',
       ['config', '--json', 'list'],
-      (stdout) => {
-        const rules = parseAutoSwitchRules(stdout);
-        return rules === undefined ? { ok: false, reason: 'unexpected-shape', message: 'Unrecognized config output.' } : { ok: true, value: rules };
-      },
+      (stdout) => recognised(parseAutoSwitchRules(stdout)),
       { ...(signal ? { signal } : {}) },
     );
   }
 
   /** `cswap config set <key> <value>` for an allow-listed auto-switch rule with a validated value. */
-  setAutoSwitchRule(rule: AutoSwitchRuleUpdate): Promise<CliOutcome<void>> {
-    return this.mutate('config', autoSwitchRuleArgs(rule), IGNORE_OUTPUT);
+  setAutoSwitchRule(key: AutoSwitchRuleKey, value: string): Promise<CliOutcome<void>> {
+    return this.mutate('config', autoSwitchRuleArgs(key, value), IGNORE_OUTPUT);
   }
 
   /** `cswap config unset <key>`: back to cswap's default for an allow-listed rule. */
@@ -489,11 +490,7 @@ export class CswapCli {
    * waits up to about a minute for the window to show, and ends; it touches no login.
    */
   openDesktop(slot: number): Promise<CliOutcome<DesktopOpenResult>> {
-    const args = desktopArgs(slot);
-    if (args === undefined) {
-      return Promise.resolve(this.fail({ command: 'desktop' }, cliError('invalid-request', { command: 'desktop' })));
-    }
-    return this.execute('desktop', args, parseDesktopOutput, { minTimeoutMs: DESKTOP_MIN_TIMEOUT_MS });
+    return this.execute('desktop', desktopArgs(slot), parseDesktopOutput, { minTimeoutMs: DESKTOP_MIN_TIMEOUT_MS });
   }
 
   /** `cswap desktop`: each account's Claude Desktop folder (used or not, window open, size). Read-only. */
@@ -516,16 +513,12 @@ export class CswapCli {
    * longer time limit. Read-only.
    */
   tokenCounts(hours: number, signal?: AbortSignal): Promise<CliOutcome<TokenReport>> {
-    const args = tokensArgs(hours);
-    if (args === undefined) {
-      return Promise.resolve(this.fail({ command: 'tokens' }, cliError('invalid-request', { command: 'tokens' })));
-    }
-    return this.execute('tokens', args, parseTokenReport, { minTimeoutMs: DESKTOP_MIN_TIMEOUT_MS, ...(signal ? { signal } : {}) });
+    return this.execute('tokens', tokensArgs(hours), parseTokenReport, { minTimeoutMs: DESKTOP_MIN_TIMEOUT_MS, ...(signal ? { signal } : {}) });
   }
 
   /** `cswap priority` (text only; no JSON exists in cswap 1.2.0). */
   priorities(): Promise<CliOutcome<PriorityEntry[]>> {
-    return this.execute('priority', ['priority'], (stdout) => recognised(parsePriorityList(stdout), 'cswap priority'), {});
+    return this.execute('priority', ['priority'], (stdout) => recognised(parsePriorityList(stdout)), {});
   }
 
   /**
@@ -540,7 +533,7 @@ export class CswapCli {
 
   /** `cswap map` (list; text only). */
   mappings(): Promise<CliOutcome<MappingEntry[]>> {
-    return this.execute('map', ['map'], (stdout) => recognised(parseMappingList(stdout), 'cswap map'), {});
+    return this.execute('map', ['map'], (stdout) => recognised(parseMappingList(stdout)), {});
   }
 
   /** `cswap map <slot> <folder>` / `cswap unmap <folder>`: which account a bare `cswap run` uses there. */
@@ -589,23 +582,21 @@ export class CswapCli {
     }, {});
   }
 
-  /**
-   * A state-changing command built from validated values only: `args` is undefined when a value was
-   * refused, and then nothing reaches cswap. Not cancellable once started.
-   */
+  /** A state-changing command, built from validated values only. Not cancellable once started. */
   private mutate<T>(command: CliCommandId, args: readonly string[] | undefined, parse: OutputParser<T>, input?: string): Promise<CliOutcome<T>> {
-    if (args === undefined) {
-      return Promise.resolve(this.fail({ command }, cliError('invalid-request', { command })));
-    }
     return this.execute(command, args, parse, { mutating: true, ...(input === undefined ? {} : { input }) });
   }
 
+  /** `args` is undefined when a value for the command line was refused; then nothing reaches cswap. */
   private async execute<T>(
     command: CliCommandId,
-    args: readonly string[],
+    args: readonly string[] | undefined,
     parse: OutputParser<T>,
     options: ExecuteOptions,
   ): Promise<CliOutcome<T>> {
+    if (args === undefined) {
+      return this.fail({ command }, cliError('invalid-request', { command }));
+    }
     const resolution = await this.deps.resolveExecutable();
     if (!resolution.ok) {
       return this.fail({ command }, cliError(errorKindForResolution(resolution.reason), { command }));
@@ -638,7 +629,7 @@ export class CswapCli {
     }
 
     const meta: CommandMeta = { ...baseMeta, exitCode: result.exitCode };
-    const accepted = result.exitCode !== null && (options.acceptExitCodes ?? []).includes(result.exitCode);
+    const accepted = result.exitCode !== null && options.acceptsExit?.(result.exitCode, result.stdout) === true;
     if (result.exitCode !== 0 && !accepted) {
       const envelope = parseErrorEnvelope(result.stdout);
       if (envelope !== undefined) {

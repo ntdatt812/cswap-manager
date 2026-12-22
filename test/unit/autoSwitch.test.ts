@@ -16,6 +16,7 @@ import {
   type LeaderLease,
 } from '../../src/core/service/autoSwitchService';
 import { OperationGate } from '../../src/core/service/operationGate';
+import type { TimerApi } from '../../src/core/service/refreshScheduler';
 import type { RefreshRequest, RefreshResult } from '../../src/core/service/refreshService';
 
 /** The two lines observed from `cswap auto --once --dry-run --json` on cswap 1.2.0 (emails replaced). */
@@ -31,18 +32,18 @@ describe('auto-switch event parsing', () => {
   it('parses the observed poll/no-switch stream without keeping emails', () => {
     const events = parseAutoEvents(OBSERVED_NO_SWITCH);
     assert.deepEqual(events, [
-      { kind: 'poll', activeSlot: 5, threshold: 90 },
+      { kind: 'other' },
       { kind: 'no-switch', reason: 'below-threshold' },
     ]);
     assert.equal(JSON.stringify(events).includes('@'), false);
   });
 
   it('maps --once exit codes and parses switch, exhausted, error and unknown events', () => {
-    assert.equal(buildTickResult('', 0, false).outcome, 'switched');
-    assert.equal(buildTickResult('', 1, false).outcome, 'error');
-    assert.equal(buildTickResult('', 2, false).outcome, 'no-action');
-    assert.equal(buildTickResult('', 3, false).outcome, 'blocked');
-    assert.equal(buildTickResult('', 9, false).outcome, 'unknown');
+    assert.equal(buildTickResult('', 0).outcome, 'switched');
+    assert.equal(buildTickResult('', 1).outcome, 'error');
+    assert.equal(buildTickResult('', 2).outcome, 'no-action');
+    assert.equal(buildTickResult('', 3).outcome, 'blocked');
+    assert.equal(buildTickResult('', 9).outcome, 'unknown');
     const events = parseAutoEvents(
       [
         SWITCH_LINE(false),
@@ -54,10 +55,10 @@ describe('auto-switch event parsing', () => {
       ].join('\n'),
     );
     assert.deepEqual(events, [
-      { kind: 'switch', trigger: 'proactive', fromSlot: 5, toSlot: 4, dryRun: false, warningCount: 0 },
+      { kind: 'switch', trigger: 'proactive', fromSlot: 5, toSlot: 4, dryRun: false },
       { kind: 'all-exhausted', earliestResetAt: '2026-11-25T00:00:00Z' },
-      { kind: 'error', message: 'timeout', transient: true },
-      { kind: 'other', name: 'sleep' },
+      { kind: 'error', message: 'timeout' },
+      { kind: 'other' },
     ]);
   });
 
@@ -132,9 +133,9 @@ describe('auto-switch rule validation (matches cswap config set)', () => {
   });
 
   it('builds config set arguments only for allow-listed keys', () => {
-    assert.deepEqual(autoSwitchRuleArgs({ key: 'autoswitch.threshold', value: 85 }), ['config', 'set', 'autoswitch.threshold', '85']);
-    assert.equal(autoSwitchRuleArgs({ key: 'autoswitch.threshold', value: 150 }), undefined);
-    assert.equal(autoSwitchRuleArgs({ key: 'ui.theme', value: 1 } as never), undefined);
+    assert.deepEqual(autoSwitchRuleArgs('autoswitch.threshold', '85'), ['config', 'set', 'autoswitch.threshold', '85']);
+    assert.equal(autoSwitchRuleArgs('autoswitch.threshold', '150'), undefined);
+    assert.equal(autoSwitchRuleArgs('ui.colour' as never, '1'), undefined);
   });
 });
 
@@ -179,6 +180,19 @@ describe('CswapCli auto commands', () => {
     assert.ok((runner.calls[0]?.options.timeoutMs ?? 0) >= 600_000, 'long safety timeout for a real tick');
     const blocked = await cliWith(exited('{"event":"all-exhausted"}', 3)).cli.autoTick({ dryRun: false });
     assert.equal(blocked.ok && blocked.value.outcome, 'blocked');
+  });
+
+  it('treats an exit without a single event as a failed command, not as "no action"', async () => {
+    // argparse also ends with 2 (a flag this cswap does not know), and an error before the check with 1.
+    for (const dryRun of [true, false]) {
+      const usage = await cliWith({ ...exited('', 2), stderr: 'cswap: error: unrecognized arguments: --once' }).cli.autoTick({ dryRun });
+      assert.equal(usage.ok ? 'ok' : usage.error.kind, 'non-zero-exit');
+      const failed = await cliWith(exited('{"schemaVersion":1,"error":{"type":"ConfigError","message":"bad"}}', 1)).cli.autoTick({ dryRun });
+      assert.equal(failed.ok ? 'ok' : failed.error.cliErrorType, 'ConfigError');
+    }
+    const would = await cliWith(exited('', 0)).cli.autoTick({ dryRun: true });
+    assert.equal(would.ok ? 'ok' : would.error.kind, 'unexpected-shape', 'would switch, but not to what');
+    assert.equal((await cliWith(exited('', 0)).cli.autoTick({ dryRun: false })).ok, true, 'a real switch is verified by the caller');
   });
 
   it('reads rules with config --json list and refuses unknown rule keys without spawning', async () => {
@@ -227,11 +241,11 @@ function snapshotWithActive(slot: number): RefreshResult {
 
 class FakeAutoCli {
   readonly ticks: boolean[] = [];
-  next: CliOutcome<AutoTickResult> = this.tick(OBSERVED_NO_SWITCH, 2, false);
+  next: CliOutcome<AutoTickResult> = this.tick(OBSERVED_NO_SWITCH, 2);
   rules: AutoSwitchRules = { threshold: 90, intervalSeconds: 5, customized: [] };
 
-  tick(stdout: string, exitCode: number, dryRun: boolean): CliOutcome<AutoTickResult> {
-    return { ok: true, value: buildTickResult(stdout, exitCode, dryRun), meta: { command: 'auto', exitCode } };
+  tick(stdout: string, exitCode: number): CliOutcome<AutoTickResult> {
+    return { ok: true, value: buildTickResult(stdout, exitCode), meta: { command: 'auto', exitCode } };
   }
 
   autoTick(options: { dryRun: boolean }): Promise<CliOutcome<AutoTickResult>> {
@@ -244,7 +258,7 @@ class FakeAutoCli {
   }
 }
 
-function setup(lease: LeaderLease = { tryAcquire: () => Promise.resolve(true), release: () => Promise.resolve() }) {
+function setup(lease: LeaderLease = { tryAcquire: () => Promise.resolve(true), release: () => Promise.resolve() }, clock: { readonly now?: () => number; readonly timers?: TimerApi } = {}) {
   const cli = new FakeAutoCli();
   const notices: AutoSwitchNotice[] = [];
   const refreshes: RefreshRequest[] = [];
@@ -262,6 +276,7 @@ function setup(lease: LeaderLease = { tryAcquire: () => Promise.resolve(true), r
     lease,
     onNotice: (notice) => notices.push(notice),
     timers,
+    ...clock,
   });
   return { cli, notices, refreshes, gate, service };
 }
@@ -280,13 +295,13 @@ describe('AutoSwitchService', () => {
   it('notifies a would-be switch once until the situation changes', async () => {
     const { cli, notices, service } = setup();
     await service.setMode('notify');
-    cli.next = cli.tick(SWITCH_LINE(true), 0, true);
+    cli.next = cli.tick(SWITCH_LINE(true), 0);
     await service.tick();
     await service.tick();
     assert.deepEqual(notices, [{ kind: 'would-switch', fromSlot: 5, toSlot: 4, trigger: 'proactive' }]);
-    cli.next = cli.tick(OBSERVED_NO_SWITCH, 2, true);
+    cli.next = cli.tick(OBSERVED_NO_SWITCH, 2);
     await service.tick();
-    cli.next = cli.tick(SWITCH_LINE(true), 0, true);
+    cli.next = cli.tick(SWITCH_LINE(true), 0);
     await service.tick();
     assert.equal(notices.length, 2, 'notified again after it cleared');
   });
@@ -294,10 +309,10 @@ describe('AutoSwitchService', () => {
   it('switches in switch mode and verifies the new active account', async () => {
     const { cli, notices, refreshes, service } = setup();
     await service.setMode('switch');
-    cli.next = cli.tick(SWITCH_LINE(false), 0, false);
+    cli.next = cli.tick(SWITCH_LINE(false), 0);
     await service.tick();
     assert.deepEqual(cli.ticks, [false]);
-    assert.deepEqual(refreshes, [{ trigger: 'post-switch', verifyActive: true, requireFresh: true }]);
+    assert.deepEqual(refreshes, [{ verifyActive: true, requireFresh: true }]);
     assert.deepEqual(notices, [{ kind: 'switched', fromSlot: 5, toSlot: 4, trigger: 'proactive', verification: 'unverified', activeSlot: 4 }]);
     assert.equal(service.getState().lastSwitch?.toSlot, 4);
   });
@@ -305,7 +320,7 @@ describe('AutoSwitchService', () => {
   it('reports "all at limit" once and repeated errors only after several in a row', async () => {
     const { cli, notices, service } = setup();
     await service.setMode('switch');
-    cli.next = cli.tick('{"event":"all-exhausted","earliestResetAt":"2026-11-25T00:00:00Z"}', 3, false);
+    cli.next = cli.tick('{"event":"all-exhausted","earliestResetAt":"2026-11-25T00:00:00Z"}', 3);
     await service.tick();
     await service.tick();
     assert.deepEqual(notices, [{ kind: 'blocked', earliestResetAt: '2026-11-25T00:00:00Z' }]);
@@ -332,6 +347,43 @@ describe('AutoSwitchService', () => {
     assert.deepEqual(busy.cli.ticks, []);
     release();
     await held;
+  });
+
+  it('applies a new interval to the wait that is running', async () => {
+    let now = 0;
+    let armed: { readonly delay: number; readonly run: () => void } | undefined;
+    const timers: TimerApi = { setTimeout: (run, delay) => (armed = { delay, run }), clearTimeout: () => (armed = undefined) };
+    const { cli, service } = setup(undefined, { now: () => now, timers });
+    cli.rules = { intervalSeconds: 3600, customized: [] };
+    await service.setMode('notify');
+    assert.equal(armed?.delay, 5_000, 'the first check, soon after turning it on');
+    cli.rules = { intervalSeconds: 600, customized: [] };
+    await service.reloadRules();
+    assert.equal(armed?.delay, 5_000, 'which a new interval does not put off');
+    armed?.run();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(armed?.delay, 600_000);
+    now = 100_000;
+    cli.rules = { intervalSeconds: 60, customized: [] };
+    await service.reloadRules();
+    assert.equal(armed?.delay, 0, 'already overdue');
+    cli.rules = { intervalSeconds: 300, customized: [] };
+    await service.reloadRules();
+    assert.equal(armed?.delay, 200_000, 'counted from when the wait began');
+    now = -3_600_000;
+    cli.rules = { intervalSeconds: 120, customized: [] };
+    await service.reloadRules();
+    assert.equal(armed?.delay, 120_000, 'the clock was set back: one interval at most');
+  });
+
+  it('reads the rules only when they are not known yet', async () => {
+    const { cli, service } = setup();
+    let reads = 0;
+    const read = cli.readAutoSwitchRules.bind(cli);
+    cli.readAutoSwitchRules = () => (reads++, read());
+    assert.equal((await service.knownRules())?.threshold, 90);
+    assert.equal((await service.knownRules())?.threshold, 90);
+    assert.equal(reads, 1);
   });
 
   it('releases the lease when turned off', async () => {
@@ -398,7 +450,7 @@ describe('security review regressions', () => {
   it('L3: a real switch without a readable switch event is still verified and notified', async () => {
     const { cli, notices, refreshes, service } = setup();
     await service.setMode('switch');
-    cli.next = cli.tick('{"event":"renamed-switch"}', 0, false);
+    cli.next = cli.tick('{"event":"renamed-switch"}', 0);
     await service.tick();
     assert.equal(refreshes.length, 1);
     assert.deepEqual(notices, [{ kind: 'switched', verification: 'unverified', toSlot: 4, activeSlot: 4 }]);

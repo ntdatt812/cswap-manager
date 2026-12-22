@@ -27,33 +27,14 @@ export type CliErrorKind =
 export interface CliError {
   readonly kind: CliErrorKind;
   readonly command?: CliCommandId;
-  readonly message: string;
   readonly exitCode?: number | null;
   readonly detail?: string;
   /** Error class name from the CLI's JSON error envelope (e.g. AccountNotFoundError). */
   readonly cliErrorType?: string;
 }
 
-const MESSAGES: Record<CliErrorKind, string> = {
-  'executable-not-found': 'The cswap executable was not found. Install cswap or set "cswapManager.cliPath".',
-  'invalid-executable-setting': 'The configured cswap path is not a usable executable.',
-  'unsupported-executable':
-    'The cswap path points to a script shim (.cmd/.bat/.ps1) that cannot be run without a shell. Point the setting at cswap.exe.',
-  'permission-denied': 'Permission was denied when starting cswap.',
-  'spawn-failed': 'cswap could not be started.',
-  timeout: 'cswap did not finish within the configured timeout.',
-  cancelled: 'The cswap command was cancelled.',
-  'output-limit': 'cswap produced more output than the configured limit.',
-  'non-zero-exit': 'cswap exited with an error.',
-  'invalid-output': 'cswap returned output that is not valid JSON.',
-  'unexpected-shape': 'cswap returned JSON in an unexpected shape; this CLI version may be unsupported.',
-  'unexpected-error': 'An unexpected error occurred while reading cswap data.',
-  'cli-reported-error': 'cswap reported an error.',
-  'invalid-request': 'The requested cswap operation is not valid.',
-};
-
-export function cliError(kind: CliErrorKind, extra: Omit<CliError, 'kind' | 'message'> = {}): CliError {
-  return { kind, message: MESSAGES[kind], ...extra };
+export function cliError(kind: CliErrorKind, extra: Omit<CliError, 'kind'> = {}): CliError {
+  return { kind, ...extra };
 }
 
 export function errorKindForProcessFailure(failure: ProcessFailureKind): CliErrorKind {

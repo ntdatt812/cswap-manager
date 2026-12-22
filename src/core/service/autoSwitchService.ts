@@ -1,9 +1,10 @@
 import type { CliError } from '../cli/cliErrors';
 import type { CliOutcome } from '../cli/cswapCli';
+import { INTERVAL_MAX_SECONDS, INTERVAL_MIN_SECONDS } from '../cli/autoSwitchRules';
 import { findEvent, type AutoOutcome, type AutoSwitchRules, type AutoTickResult } from '../model/autoSwitch';
 import { Emitter, type Disposable } from './emitter';
 import type { OperationGate } from './operationGate';
-import type { TimerApi } from './refreshScheduler';
+import { defaultTimers, type TimerApi } from './refreshScheduler';
 import type { RefreshRequest, RefreshResult } from './refreshService';
 import { verifyActive, type VerificationStatus } from './switchService';
 
@@ -108,8 +109,6 @@ export interface AutoSwitchState {
 }
 
 export const DEFAULT_TICK_INTERVAL_SECONDS = 60;
-export const MIN_TICK_INTERVAL_SECONDS = 15;
-export const MAX_TICK_INTERVAL_SECONDS = 3_600;
 /** Message for a tick that could not run because the shared lease file could not be written. */
 export const LEASE_UNAVAILABLE = 'lease-unavailable';
 /** Delay before the first tick after enabling, so startup is not slowed down. */
@@ -127,11 +126,6 @@ export interface AutoSwitchServiceOptions {
   readonly timers?: TimerApi;
 }
 
-const defaultTimers: TimerApi = {
-  setTimeout: (callback, ms) => setTimeout(callback, ms),
-  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-};
-
 /**
  * Runs `cswap auto --once` on a schedule while enabled. Each tick is a short process that exits by
  * itself, so turning auto-switch off never kills cswap in the middle of a credential switch (a real
@@ -144,6 +138,8 @@ export class AutoSwitchService implements Disposable {
   readonly onDidChange = this.changed.event;
   private state: AutoSwitchState = { mode: 'off', role: 'idle', ticking: false, consecutiveErrors: 0 };
   private handle: unknown;
+  /** When the wait for the next check began; undefined during the short delay before the first one. */
+  private waitingSince: number | undefined;
   private disposed = false;
   private lastNoticeKey: string | undefined;
   private readonly now: () => number;
@@ -162,7 +158,7 @@ export class AutoSwitchService implements Disposable {
   intervalMs(): number {
     const seconds = this.state.rules?.intervalSeconds;
     const valid = typeof seconds === 'number' && Number.isFinite(seconds) ? seconds : DEFAULT_TICK_INTERVAL_SECONDS;
-    return Math.min(MAX_TICK_INTERVAL_SECONDS, Math.max(MIN_TICK_INTERVAL_SECONDS, valid)) * 1000;
+    return Math.min(INTERVAL_MAX_SECONDS, Math.max(INTERVAL_MIN_SECONDS, valid)) * 1000;
   }
 
   async setMode(mode: AutoSwitchMode): Promise<void> {
@@ -181,14 +177,23 @@ export class AutoSwitchService implements Disposable {
     this.schedule(FIRST_TICK_DELAY_MS);
   }
 
-  /** Re-reads cswap's auto-switch rules (interval, threshold, …) and reschedules. */
+  /** Re-reads cswap's auto-switch rules (interval, threshold, …). A new interval applies to the wait that is running. */
   async reloadRules(): Promise<AutoSwitchRules | undefined> {
     const outcome = await this.options.cli.readAutoSwitchRules();
-    if (outcome.ok) {
-      this.update({ ...this.state, rules: outcome.value });
-      return outcome.value;
+    if (!outcome.ok) {
+      return undefined;
     }
-    return undefined;
+    const before = this.intervalMs();
+    this.update({ ...this.state, rules: outcome.value });
+    if (this.waitingSince !== undefined && this.intervalMs() !== before) {
+      this.scheduleNext(this.waitingSince);
+    }
+    return outcome.value;
+  }
+
+  /** cswap's rules as last read, or read now when they never were; undefined when that fails. */
+  async knownRules(): Promise<AutoSwitchRules | undefined> {
+    return this.state.rules ?? (await this.reloadRules());
   }
 
   /** A dry-run evaluation for "what would happen now", independent of the mode. */
@@ -210,7 +215,9 @@ export class AutoSwitchService implements Disposable {
       return false;
     }
     if (!leader) {
-      this.update({ ...this.state, role: 'standby' });
+      if (this.state.role !== 'standby') {
+        this.update({ ...this.state, role: 'standby' });
+      }
       return false;
     }
     const ran = await this.options.gate.run(async () => {
@@ -240,30 +247,23 @@ export class AutoSwitchService implements Disposable {
 
   /** After a real tick that did not end cleanly, re-read state so no view keeps showing a stale account. */
   private async refreshAfterRealTick(): Promise<RefreshResult> {
-    return this.options.refresher.refresh({ trigger: 'post-switch', verifyActive: true, requireFresh: true });
+    return this.options.refresher.refresh({ verifyActive: true, requireFresh: true });
   }
 
   private async runTick(dryRun: boolean): Promise<void> {
     const outcome = await this.options.cli.autoTick({ dryRun });
     const at = this.now();
     if (!outcome.ok) {
-      this.recordError(at, outcome.error, undefined);
-      if (!dryRun) {
-        await this.refreshAfterRealTick();
-      }
+      await this.failTick(at, dryRun, outcome.error, undefined);
       return;
     }
     const result = outcome.value;
     const switchEvent = findEvent(result, 'switch');
     const noSwitch = findEvent(result, 'no-switch');
     const exhausted = findEvent(result, 'all-exhausted');
-    const errorEvent = findEvent(result, 'error');
 
     if (result.outcome === 'error') {
-      this.recordError(at, undefined, errorEvent?.message);
-      if (!dryRun) {
-        await this.refreshAfterRealTick();
-      }
+      await this.failTick(at, dryRun, undefined, findEvent(result, 'error')?.message);
       return;
     }
     if (!dryRun && result.outcome === 'switched' && switchEvent === undefined) {
@@ -285,28 +285,23 @@ export class AutoSwitchService implements Disposable {
     };
 
     if (switchEvent !== undefined && result.outcome === 'switched') {
-      const moved = {
-        at,
-        dryRun: dryRun || switchEvent.dryRun,
-        ...(switchEvent.fromSlot === undefined ? {} : { fromSlot: switchEvent.fromSlot }),
-        ...(switchEvent.toSlot === undefined ? {} : { toSlot: switchEvent.toSlot }),
-      };
-      const { lastReason: _ignored, ...withoutReason } = base;
-      this.update({ ...withoutReason, lastSwitch: moved });
       const slots = {
         ...(switchEvent.fromSlot === undefined ? {} : { fromSlot: switchEvent.fromSlot }),
         ...(switchEvent.toSlot === undefined ? {} : { toSlot: switchEvent.toSlot }),
-        ...(switchEvent.trigger === undefined ? {} : { trigger: switchEvent.trigger }),
       };
-      if (moved.dryRun) {
-        this.noticeOnce(`would:${switchEvent.fromSlot ?? '?'}->${switchEvent.toSlot ?? '?'}`, { kind: 'would-switch', ...slots });
+      const wouldSwitch = dryRun || switchEvent.dryRun;
+      const { lastReason: _ignored, ...withoutReason } = base;
+      this.update({ ...withoutReason, lastSwitch: { at, dryRun: wouldSwitch, ...slots } });
+      const moved = { ...slots, ...(switchEvent.trigger === undefined ? {} : { trigger: switchEvent.trigger }) };
+      if (wouldSwitch) {
+        this.noticeOnce(`would:${switchEvent.fromSlot ?? '?'}->${switchEvent.toSlot ?? '?'}`, { kind: 'would-switch', ...moved });
         return;
       }
       this.lastNoticeKey = undefined;
       const verification = verifyActive(await this.refreshAfterRealTick(), switchEvent.toSlot);
       this.options.onNotice({
         kind: 'switched',
-        ...slots,
+        ...moved,
         verification: verification.status,
         ...(verification.activeSlot === undefined ? {} : { activeSlot: verification.activeSlot }),
       });
@@ -320,6 +315,13 @@ export class AutoSwitchService implements Disposable {
     }
     // Back to normal: allow the same notice again next time the situation recurs.
     this.lastNoticeKey = undefined;
+  }
+
+  private async failTick(at: number, dryRun: boolean, error: CliError | undefined, message: string | undefined): Promise<void> {
+    this.recordError(at, error, message);
+    if (!dryRun) {
+      await this.refreshAfterRealTick();
+    }
   }
 
   private recordError(at: number, error: CliError | undefined, message: string | undefined): void {
@@ -337,20 +339,29 @@ export class AutoSwitchService implements Disposable {
     }
   }
 
-  private schedule(delayMs: number): void {
+  /** Waits out the interval that began at `since`, never longer than one interval (the clock can be set back). */
+  private scheduleNext(since: number): void {
+    const interval = this.intervalMs();
+    this.schedule(Math.min(interval, Math.max(0, since + interval - this.now())), since);
+  }
+
+  private schedule(delayMs: number, since?: number): void {
     this.clearTimer();
     if (this.disposed || this.state.mode === 'off') {
       return;
     }
+    this.waitingSince = since;
     this.handle = this.timers.setTimeout(() => {
       this.handle = undefined;
+      this.waitingSince = undefined;
       void this.tick()
         .catch(() => false)
-        .finally(() => this.schedule(this.intervalMs()));
+        .finally(() => this.scheduleNext(this.now()));
     }, delayMs);
   }
 
   private clearTimer(): void {
+    this.waitingSince = undefined;
     if (this.handle !== undefined) {
       this.timers.clearTimeout(this.handle);
       this.handle = undefined;

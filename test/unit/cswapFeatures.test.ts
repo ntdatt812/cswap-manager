@@ -353,7 +353,7 @@ describe('per-model limits (autoswitch.model)', () => {
     for (const bad of ['--force', 'a;b', '', ',', 'x'.repeat(41)]) {
       assert.equal(validateRuleInput('autoswitch.model', bad).ok, false, bad);
     }
-    assert.deepEqual(autoSwitchRuleArgs({ key: 'autoswitch.model', value: 'Fable' }), ['config', 'set', 'autoswitch.model', 'Fable']);
+    assert.deepEqual(autoSwitchRuleArgs('autoswitch.model', 'Fable'), ['config', 'set', 'autoswitch.model', 'Fable']);
     assert.equal(ruleMatches({ model: 'Fable', customized: ['autoswitch.model'] }, 'autoswitch.model', 'Fable'), true);
     assert.equal(ruleMatches({ customized: [] }, 'autoswitch.model', ''), true, 'reset to default');
   });
@@ -377,9 +377,9 @@ describe('more cswap settings (hysteresis, unhealthy checks, history sharing, to
   });
 
   it('builds config arguments and verifies booleans read back', () => {
-    assert.deepEqual(autoSwitchRuleArgs({ key: 'usage.headerProbe', value: true }), ['config', 'set', 'usage.headerProbe', 'true']);
-    assert.deepEqual(autoSwitchRuleArgs({ key: 'autoswitch.unhealthyTicks', value: 4 }), ['config', 'set', 'autoswitch.unhealthyTicks', '4']);
-    assert.equal(autoSwitchRuleArgs({ key: 'autoswitch.hysteresisPct', value: 80 }), undefined);
+    assert.deepEqual(autoSwitchRuleArgs('usage.headerProbe', 'true'), ['config', 'set', 'usage.headerProbe', 'true']);
+    assert.deepEqual(autoSwitchRuleArgs('autoswitch.unhealthyTicks', '4'), ['config', 'set', 'autoswitch.unhealthyTicks', '4']);
+    assert.equal(autoSwitchRuleArgs('autoswitch.hysteresisPct', '80'), undefined);
     assert.equal(ruleMatches({ shareHistory: false, customized: ['run.shareHistory'] }, 'run.shareHistory', 'false'), true);
     assert.equal(ruleMatches({ headerProbe: false, customized: [] }, 'usage.headerProbe', 'true'), false);
     assert.equal(ruleMatches({ unhealthyTicks: 4, customized: ['autoswitch.unhealthyTicks'] }, 'autoswitch.unhealthyTicks', '4'), true);
@@ -666,7 +666,7 @@ describe('weekly resets and default organizations', () => {
       { number: 2, email: 'b@example.com', pct: 0, resetsAt: base + 8 * DAY },
       { number: 3, email: 'c@example.com', pct: 31, resetsAt: base + 3 * DAY + 60_000 },
     ]);
-    assert.deepEqual(weeklyResets(before, after).map((account) => account.slot), [1], 'unused (2) and a slightly moved reset time (3) are not resets');
+    assert.deepEqual(weeklyResets(before, after).map(({ account }) => account.slot), [1], 'unused (2) and a slightly moved reset time (3) are not resets');
     assert.deepEqual(weeklyResets(undefined, after), []);
     const moved = snapshot([{ number: 1, email: 'other@example.com', pct: 0, resetsAt: base + 8 * DAY }]);
     assert.deepEqual(weeklyResets(before, moved), [], 'another account in the slot is not a reset');

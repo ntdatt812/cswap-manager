@@ -1,17 +1,21 @@
 import * as vscode from 'vscode';
 import { isSessionKey, isValidTokenEmail, tokenKind, type TokenKind } from '../core/cli/cswapCli';
 import type { AccountsSnapshot } from '../core/model/types';
-import { canSignInAgain } from '../core/presentation/accountActions';
+import { canSignInAgain, TOKEN_PLACEHOLDER_DOMAIN } from '../core/model/accountPolicy';
+import { accountAt } from '../core/model/reconcile';
+import { epochOf } from '../core/model/time';
 import { loginDue, slotLabel } from '../core/presentation/accountTree';
+import { UNMANAGED_LOGIN_NOTICE_ID, renewedLoginNotice, unmanagedLoginNotice } from '../core/presentation/notifications';
 import { renewedLoginSlot } from '../core/presentation/snapshotChanges';
-import { sanitizeLabel } from '../core/presentation/statusBar';
 import { usageStatusText } from '../core/presentation/usageStatus';
+import { sanitizeLabel } from '../core/security/redact';
 import type { AddOutcome, ManagementService } from '../core/service/managementService';
 import type { OperationGate } from '../core/service/operationGate';
 import type { RefreshService } from '../core/service/refreshService';
 import { confirm } from './confirm';
 import { describeCliError, showBusy, showCliFailure } from './messages';
 import { t } from './presentation';
+import type { ShownNotices } from './shownNotices';
 import type { SignInRunner } from './signIn';
 import { onFocusedSnapshotChange } from './snapshotTransitions';
 
@@ -22,6 +26,7 @@ export interface AddAccountDependencies {
   readonly homeDir: string;
   /** `cswap login` (cswap 1.3): adds or signs in again without touching Claude Code's login. */
   readonly signIn: Pick<SignInRunner, 'available' | 'start'>;
+  readonly shown: ShownNotices;
 }
 
 /** Free slots: gaps first, then the next number after the highest slot. */
@@ -49,8 +54,6 @@ export function freeSlots(usedSlots: readonly number[], count = 5): number[] {
 export class AccountAdder implements vscode.Disposable {
   /** Flows of this class running: the automatic offer waits rather than stacking a second dialog. */
   private flows = 0;
-  /** The automatic offer was made for the current unmanaged login; reset once the login is managed again. */
-  private offered = false;
   private readonly subscription: vscode.Disposable;
 
   constructor(private readonly deps: AddAccountDependencies) {
@@ -151,23 +154,32 @@ export class AccountAdder implements vscode.Disposable {
   }
 
   /**
-   * `cswap add` for the account Claude Code was just logged in to again. cswap often resyncs this by
+   * `cswap add` for the account Claude Code was just logged in to again, in one window only. cswap often resyncs this by
    * itself, but only as a best effort; running `add` makes sure the stored login is the new one and
    * lifts a "re-login needed" state. Same account, same slot: nothing else changes.
    */
   private async storeRenewedLogin(slot: number): Promise<void> {
-    if (this.flows > 0 || this.deps.gate.isBusy() || this.deps.refreshService.getState().snapshot?.active.slot !== slot) {
+    const snapshot = this.deps.refreshService.getState().snapshot;
+    const account = accountAt(snapshot, slot);
+    const expiresAt = epochOf(account?.loginExpiresAt);
+    if (this.flows > 0 || this.deps.gate.isBusy() || snapshot?.active.slot !== slot || account === undefined || expiresAt === undefined) {
+      return;
+    }
+    const notice = renewedLoginNotice(account, expiresAt);
+    if (!this.deps.shown.once(notice, Date.now())) {
       return;
     }
     // `--slot` binds the run to that account: cswap rebuilds the slot in place (keeping its settings)
     // only when Claude Code is on that same account; with any other login it would have to ask to
     // overwrite, gets no answer, and cancels without changes.
     const outcome = await this.deps.managementService.addCurrent({ slot });
-    if (outcome.kind === 'busy') {
-      return;
-    }
     if (outcome.kind === 'added' && outcome.result.slot === slot && outcome.verification === 'confirmed') {
       void vscode.window.showInformationMessage(t('You logged in to slot {0} again: cswap now stores the new login.', slot));
+      return;
+    }
+    // Not stored: another `/login` soon after, whose expiry is nearly the same, must be tried again.
+    this.deps.shown.forget(notice.id);
+    if (outcome.kind === 'busy') {
       return;
     }
     const reason =
@@ -185,15 +197,18 @@ export class AccountAdder implements vscode.Disposable {
 
   /** Offers to add the login once, when a refresh first sees Claude Code on an unmanaged account. */
   private noticeNewLogin(snapshot: AccountsSnapshot): void {
-    const unmanaged = snapshot.active.activeUnmanaged === true;
-    if (!unmanaged) {
-      this.offered = false;
+    const { activeUnmanaged, slot, verifiedWithStatus } = snapshot.active;
+    if (activeUnmanaged !== true) {
+      // Not when cswap could not say which login is in use: the same one may show up again.
+      if (slot !== undefined || verifiedWithStatus) {
+        this.deps.shown.forget(UNMANAGED_LOGIN_NOTICE_ID);
+      }
       return;
     }
-    if (this.offered || this.flows > 0) {
+    const now = Date.now();
+    if (this.flows > 0 || !this.deps.shown.once(unmanagedLoginNotice(now), now)) {
       return;
     }
-    this.offered = true;
     this.offerAddCurrent(t('Claude Code is logged in to an account cswap does not manage yet.'), t('Add to cswap…'));
   }
 
@@ -278,7 +293,7 @@ export class AccountAdder implements vscode.Disposable {
     }
     const emailInput = await vscode.window.showInputBox({
       title: t('Add a setup-token or API key (2/3)'),
-      prompt: t('An email to recognise the account by (optional). Left empty, cswap uses {0}.', `setup-token-${slot}@token.local`),
+      prompt: t('An email to recognise the account by (optional). Left empty, cswap uses {0}.', `setup-token-${slot}${TOKEN_PLACEHOLDER_DOMAIN}`),
       ignoreFocusOut: true,
       validateInput: (input) => validateTokenEmail(input, snapshot),
     });
@@ -328,7 +343,7 @@ export class AccountAdder implements vscode.Disposable {
       return undefined;
     }
     const fresh = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: t('Cswap: refreshing accounts…') }, () =>
-      this.deps.refreshService.refresh({ trigger: 'manual', requireFresh: true, verifyActive }),
+      this.deps.refreshService.refresh({ requireFresh: true, verifyActive }),
     );
     if (!fresh.ok) {
       void vscode.window.showErrorMessage(describeCliError(fresh.error));

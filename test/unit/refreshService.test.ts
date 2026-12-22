@@ -44,7 +44,7 @@ describe('RefreshService', () => {
   it('loads a snapshot using list only when the list is self-consistent', async () => {
     const cli = new ScriptedCli();
     const service = new RefreshService({ cli, now: () => 5000 });
-    const result = await service.refresh({ trigger: 'manual' });
+    const result = await service.refresh();
     assert.ok(result.ok);
     assert.equal(result.snapshot.active.slot, 2);
     assert.equal(cli.listCalls, 1);
@@ -60,7 +60,7 @@ describe('RefreshService', () => {
     const pendingList = deferred<CliOutcome<ListPayload>>();
     cli.listQueue.push(pendingList);
     const service = new RefreshService({ cli });
-    const running = service.refresh({ trigger: 'post-switch', verifyActive: true });
+    const running = service.refresh({ verifyActive: true });
     await Promise.resolve();
     assert.equal(cli.statusCalls, 1, 'status already started while list is still running');
     pendingList.resolve(ok('list', listPayload()));
@@ -73,11 +73,11 @@ describe('RefreshService', () => {
   it('calls status when verification is requested or the list is ambiguous', async () => {
     const cli = new ScriptedCli();
     const service = new RefreshService({ cli });
-    await service.refresh({ trigger: 'post-switch', verifyActive: true });
+    await service.refresh({ verifyActive: true });
     assert.equal(cli.statusCalls, 1);
 
     cli.listQueue.push(ok('list', listPayload(fixture('list-v1.json').replace('"activeAccountNumber": 2', '"activeAccountNumber": null'))));
-    const result = await service.refresh({ trigger: 'manual' });
+    const result = await service.refresh();
     assert.equal(cli.statusCalls, 2);
     assert.ok(result.ok);
     assert.equal(result.snapshot.active.verifiedWithStatus, true);
@@ -89,8 +89,8 @@ describe('RefreshService', () => {
     cli.listQueue.push(gate);
     const service = new RefreshService({ cli });
 
-    const first = service.refresh({ trigger: 'interval' });
-    const second = service.refresh({ trigger: 'manual' });
+    const first = service.refresh();
+    const second = service.refresh();
     assert.equal(service.getState().refreshing, true);
     gate.resolve(ok('list', listPayload()));
     const [a, b] = await Promise.all([first, second]);
@@ -104,9 +104,9 @@ describe('RefreshService', () => {
     cli.listQueue.push(gate);
     const service = new RefreshService({ cli });
 
-    const running = service.refresh({ trigger: 'interval' });
-    const fresh1 = service.refresh({ trigger: 'post-switch', requireFresh: true });
-    const fresh2 = service.refresh({ trigger: 'post-switch', requireFresh: true, verifyActive: true });
+    const running = service.refresh();
+    const fresh1 = service.refresh({ requireFresh: true });
+    const fresh2 = service.refresh({ requireFresh: true, verifyActive: true });
     gate.resolve(ok('list', listPayload()));
     await running;
     const [r1, r2] = await Promise.all([fresh1, fresh2]);
@@ -121,10 +121,10 @@ describe('RefreshService', () => {
     cli.listQueue.push(gate);
     const service = new RefreshService({ cli });
 
-    const running = service.refresh({ trigger: 'interval' });
+    const running = service.refresh();
     // Registered before the follow-up below, so it runs first when the run ends: the gap.
-    const inGap = running.then(() => service.refresh({ trigger: 'external', requireFresh: true }));
-    const followUp = service.refresh({ trigger: 'post-switch', requireFresh: true });
+    const inGap = running.then(() => service.refresh({ requireFresh: true }));
+    const followUp = service.refresh({ requireFresh: true });
     gate.resolve(ok('list', listPayload()));
     assert.equal(await inGap, await followUp);
     assert.equal(cli.listCalls, 2, 'the first run and one follow-up, no run beside it');
@@ -139,8 +139,8 @@ describe('RefreshService', () => {
     await service.whenIdle();
     assert.equal(cli.listCalls, 0, 'idle: resolves at once without a run');
 
-    void service.refresh({ trigger: 'interval' });
-    void service.refresh({ trigger: 'post-switch', requireFresh: true });
+    void service.refresh();
+    void service.refresh({ requireFresh: true });
     let idle = false;
     const waiting = service.whenIdle().then(() => {
       idle = true;
@@ -158,7 +158,7 @@ describe('RefreshService', () => {
     const cli = new ScriptedCli();
     cli.listQueue.push(deferred<CliOutcome<ListPayload>>());
     const service = new RefreshService({ cli });
-    void service.refresh({ trigger: 'manual' });
+    void service.refresh();
     service.dispose();
     await service.whenIdle();
   });
@@ -167,11 +167,11 @@ describe('RefreshService', () => {
     const cli = new ScriptedCli();
     let now = 1000;
     const service = new RefreshService({ cli, now: () => now });
-    await service.refresh({ trigger: 'manual' });
+    await service.refresh();
 
     now = 2000;
     cli.listQueue.push(fail('list', 'timeout'));
-    const result = await service.refresh({ trigger: 'manual' });
+    const result = await service.refresh();
     assert.equal(result.ok, false);
     assert.ok(!result.ok && result.snapshot, 'last good snapshot is returned');
     const state = service.getState();
@@ -181,7 +181,7 @@ describe('RefreshService', () => {
     assert.deepEqual(assessFreshness(state, 2000), { freshness: 'stale', reason: 'refresh-failed' });
 
     cli.listQueue.push(ok('list', listPayload()));
-    await service.refresh({ trigger: 'manual' });
+    await service.refresh();
     assert.equal(service.getState().lastError, undefined, 'success clears the error');
   });
 
@@ -189,7 +189,7 @@ describe('RefreshService', () => {
     const cli = new ScriptedCli();
     cli.listQueue.push(fail('list', 'executable-not-found'));
     const service = new RefreshService({ cli });
-    const result = await service.refresh({ trigger: 'activation' });
+    const result = await service.refresh();
     assert.ok(!result.ok);
     assert.equal(result.snapshot, undefined);
     assert.equal(assessFreshness(service.getState(), Date.now()).freshness, 'none');
@@ -199,7 +199,7 @@ describe('RefreshService', () => {
     const cli = new ScriptedCli();
     cli.statusResult = fail('status', 'non-zero-exit');
     const service = new RefreshService({ cli });
-    const result = await service.refresh({ trigger: 'post-switch', verifyActive: true });
+    const result = await service.refresh({ verifyActive: true });
     assert.ok(result.ok);
     assert.equal(result.snapshot.active.verifiedWithStatus, false);
     assert.equal(service.getState().lastWarning?.kind, 'non-zero-exit');
@@ -218,7 +218,7 @@ describe('RefreshService', () => {
       throw new Error('listener bug');
     });
     service.onDidChange((state) => seen.push(state.refreshing));
-    await service.refresh({ trigger: 'manual' });
+    await service.refresh();
     assert.deepEqual(seen, [true, false]);
   });
 
@@ -226,7 +226,7 @@ describe('RefreshService', () => {
     const cli = new ScriptedCli();
     cli.list = () => Promise.reject(new Error('bug'));
     const service = new RefreshService({ cli });
-    const result = await service.refresh({ trigger: 'manual' });
+    const result = await service.refresh();
     assert.equal(result.ok ? 'ok' : result.error.kind, 'unexpected-error');
     assert.equal(service.getState().refreshing, false);
   });
@@ -236,13 +236,13 @@ describe('RefreshService', () => {
     const gate = deferred<CliOutcome<ListPayload>>();
     cli.listQueue.push(gate);
     const service = new RefreshService({ cli });
-    const pending = service.refresh({ trigger: 'manual' });
+    const pending = service.refresh();
     service.dispose();
     assert.equal(cli.signals[0]?.aborted, true);
     assert.equal(service.getState().refreshing, false, 'a cancelled run does not stay "running"');
     gate.resolve(fail('list', 'cancelled'));
     assert.equal((await pending).ok, false);
-    const after = await service.refresh({ trigger: 'manual' });
+    const after = await service.refresh();
     assert.equal(after.ok ? 'ok' : after.error.kind, 'cancelled');
     assert.equal(cli.listCalls, 1);
   });

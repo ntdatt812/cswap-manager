@@ -120,7 +120,7 @@ describe('buildAccountNodes', () => {
     const carol = sparse.find((node) => node.id === 'account:3');
     const bare = sparse.find((node) => node.id === 'account:4');
     assert.equal(carol?.icon?.id, 'pass-filled', 'active wins');
-    assert.match(carol?.description ?? '', /usage rate_limited/);
+    assert.match(carol?.description ?? '', /rate_limited/);
     assert.match(carol?.label ?? '', /5h 87\.5%/);
     assert.match(carol?.label ?? '', /7d \u2007*\?/);
     assert.equal(bare?.label, '4 · Account 4');
@@ -143,7 +143,7 @@ describe('buildAccountNodes', () => {
 });
 
 describe('describeView', () => {
-  const describeError = (error: { message: string }) => error.message;
+  const describeError = (error: { kind: string }) => error.kind;
   const base = { now: NOW, t, describeError, visibleCount: 2 };
 
   it('is loading before any data', () => {

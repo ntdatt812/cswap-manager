@@ -1,3 +1,4 @@
+import { compact } from './compact';
 import { isRecord } from './json';
 
 /**
@@ -6,35 +7,29 @@ import { isRecord } from './json';
  * Only slot numbers and non-identifying fields are kept; emails are dropped on purpose.
  */
 export type AutoEvent =
-  | { readonly kind: 'poll'; readonly activeSlot?: number; readonly threshold?: number }
   | {
       readonly kind: 'switch';
       readonly trigger?: string;
       readonly fromSlot?: number;
       readonly toSlot?: number;
       readonly dryRun: boolean;
-      readonly warningCount: number;
     }
   | { readonly kind: 'no-switch'; readonly reason?: string }
-  | { readonly kind: 'account-quarantined'; readonly slot?: number; readonly reason?: string }
-  | { readonly kind: 'account-unquarantined'; readonly slot?: number }
   | { readonly kind: 'all-exhausted'; readonly earliestResetAt?: string }
-  | { readonly kind: 'error'; readonly message?: string; readonly transient: boolean }
-  | { readonly kind: 'config-warning'; readonly message?: string }
-  | { readonly kind: 'other'; readonly name: string };
+  | { readonly kind: 'error'; readonly message?: string }
+  /** Any other event cswap prints (poll, quarantine, configuration warnings, …). */
+  | { readonly kind: 'other' };
 
 export type AutoOutcome = 'switched' | 'error' | 'no-action' | 'blocked' | 'unknown';
 
 export interface AutoTickResult {
-  readonly exitCode: number | null;
   readonly outcome: AutoOutcome;
   readonly events: readonly AutoEvent[];
-  readonly dryRun: boolean;
 }
 
 const OUTCOME_BY_EXIT: Readonly<Record<number, AutoOutcome>> = { 0: 'switched', 1: 'error', 2: 'no-action', 3: 'blocked' };
 
-export function outcomeForExitCode(exitCode: number | null): AutoOutcome {
+function outcomeForExitCode(exitCode: number | null): AutoOutcome {
   return exitCode === null ? 'unknown' : (OUTCOME_BY_EXIT[exitCode] ?? 'unknown');
 }
 
@@ -55,47 +50,27 @@ function text(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-function withDefined<T extends object>(base: T, extra: Record<string, unknown>): T {
-  const result: Record<string, unknown> = { ...(base as Record<string, unknown>) };
-  for (const [key, value] of Object.entries(extra)) {
-    if (value !== undefined) {
-      result[key] = value;
-    }
-  }
-  return result as T;
-}
-
-export function parseAutoEvent(raw: unknown): AutoEvent | undefined {
+function parseAutoEvent(raw: unknown): AutoEvent | undefined {
   if (!isRecord(raw) || typeof raw['event'] !== 'string') {
     return undefined;
   }
   switch (raw['event']) {
-    case 'poll':
-      return withDefined<AutoEvent>({ kind: 'poll' }, {
-        activeSlot: slotOf(raw['active']),
-        threshold: typeof raw['threshold'] === 'number' ? raw['threshold'] : undefined,
+    case 'switch':
+      return compact<AutoEvent>({
+        kind: 'switch',
+        dryRun: raw['dryRun'] === true,
+        trigger: text(raw['trigger']),
+        fromSlot: slotOf(raw['from']),
+        toSlot: slotOf(raw['to']),
       });
-    case 'switch': {
-      const warnings = raw['warnings'];
-      return withDefined<AutoEvent>(
-        { kind: 'switch', dryRun: raw['dryRun'] === true, warningCount: Array.isArray(warnings) ? warnings.length : 0 },
-        { trigger: text(raw['trigger']), fromSlot: slotOf(raw['from']), toSlot: slotOf(raw['to']) },
-      );
-    }
     case 'no-switch':
-      return withDefined<AutoEvent>({ kind: 'no-switch' }, { reason: text(raw['reason']) });
-    case 'account-quarantined':
-      return withDefined<AutoEvent>({ kind: 'account-quarantined' }, { slot: slotOf(raw['number']), reason: text(raw['reason']) });
-    case 'account-unquarantined':
-      return withDefined<AutoEvent>({ kind: 'account-unquarantined' }, { slot: slotOf(raw['number']) });
+      return compact<AutoEvent>({ kind: 'no-switch', reason: text(raw['reason']) });
     case 'all-exhausted':
-      return withDefined<AutoEvent>({ kind: 'all-exhausted' }, { earliestResetAt: text(raw['earliestResetAt']) });
+      return compact<AutoEvent>({ kind: 'all-exhausted', earliestResetAt: text(raw['earliestResetAt']) });
     case 'error':
-      return withDefined<AutoEvent>({ kind: 'error', transient: raw['transient'] !== false }, { message: text(raw['message']) });
-    case 'config-warning':
-      return withDefined<AutoEvent>({ kind: 'config-warning' }, { message: text(raw['message']) });
+      return compact<AutoEvent>({ kind: 'error', message: text(raw['message']) });
     default:
-      return { kind: 'other', name: raw['event'] };
+      return { kind: 'other' };
   }
 }
 
@@ -119,11 +94,9 @@ export function parseAutoEvents(stdout: string): AutoEvent[] {
   return events;
 }
 
-export function buildTickResult(stdout: string, exitCode: number | null, dryRun: boolean): AutoTickResult {
-  const events = parseAutoEvents(stdout);
-  // In a dry run, exit 0 means "would switch"; callers must check `dryRun` before treating it as done.
-  const outcome = outcomeForExitCode(exitCode);
-  return { exitCode, outcome, events, dryRun };
+/** In a dry run, exit 0 (`switched`) means "would switch". */
+export function buildTickResult(stdout: string, exitCode: number | null): AutoTickResult {
+  return { outcome: outcomeForExitCode(exitCode), events: parseAutoEvents(stdout) };
 }
 
 export function findEvent<K extends AutoEvent['kind']>(result: AutoTickResult, kind: K): Extract<AutoEvent, { kind: K }> | undefined {

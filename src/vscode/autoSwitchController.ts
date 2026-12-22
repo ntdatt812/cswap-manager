@@ -3,17 +3,14 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
   AUTO_SWITCH_STRATEGIES,
-  CSWAP_THEMES,
-  ORG_TAG_MODES,
   THRESHOLD_RANGE,
   ruleMatches,
-  ruleUpdate,
   validateRuleInput,
   type AutoSwitchRuleKey,
   type AutoSwitchStrategy,
 } from '../core/cli/autoSwitchRules';
 import type { CswapCli } from '../core/cli/cswapCli';
-import { findEvent, knowsSetting, type AutoSwitchRules, type AutoTickResult } from '../core/model/autoSwitch';
+import { findEvent, type AutoSwitchRules, type AutoTickResult } from '../core/model/autoSwitch';
 import { relativeAge } from '../core/presentation/accountTree';
 import { formatPercent } from '../core/presentation/format';
 import { limitNames, limitProfileOf, switchThresholdHelp, weeklyThresholdHelp, weeklyThresholdVisible, type LimitProfile } from '../core/presentation/limits';
@@ -22,14 +19,8 @@ import {
   autoSwitchStrategyDetail,
   autoSwitchStrategyLabel,
   cooldownLabel,
-  cswapThemeLabel,
-  orgTagLabel,
   refreshLabel,
   sessionsAfterSwitchText,
-  shareHistoryOn,
-  tokenUsageLabel,
-  tokenUsageLevel,
-  type TokenUsageLevel,
 } from '../core/presentation/quickSettings';
 import { neutralizeLinks, redactText } from '../core/security/redact';
 import {
@@ -45,15 +36,16 @@ import type { OperationGate } from '../core/service/operationGate';
 import type { RefreshService } from '../core/service/refreshService';
 import type { SwitchService } from '../core/service/switchService';
 import { renderTooltip } from './accountsTreeProvider';
-import { offerCswapUpdate } from './accountApps';
 import { CONFIG_SECTION, type ExtensionConfiguration } from './configuration';
 import { confirm } from './confirm';
+import { CswapSettings, type MenuResult } from './cswapSettings';
 import type { Logger } from './logger';
 import { describeCliError } from './messages';
 import { CLOCK_TICK_MS, formatDateTime, t } from './presentation';
 import { askWithBack, BACK, pickOne } from './quickPick';
 import { STATUS_BAR_ENTRY_NAME } from './statusBarController';
-import { runSwitch } from './switchFlow';
+import { runSwitch, type SwitchFlowDependencies } from './switchFlow';
+import { Ticker } from './ticker';
 
 export interface AutoSwitchDependencies {
   readonly context: vscode.ExtensionContext;
@@ -140,23 +132,13 @@ function rulesSummary(rules: AutoSwitchRules | undefined, show: SummaryParts = {
   return parts.join(' · ');
 }
 
-/**
- * How a menu ended: `back` (the ← Back button), `done` (an action finished; a caller such as Quick
- * Settings shows its own list again) or `closed` (dismissed, or it handed over to other UI).
- */
-export type MenuResult = 'back' | 'done' | 'closed';
-
-export interface MenuOptions {
-  /** Show the ← Back button (the menu was opened from another list). */
-  readonly back?: boolean;
-}
-
 /** Status bar item, menu, notifications and lease wiring for `cswap auto`. */
 export class AutoSwitchController implements vscode.Disposable {
   readonly service: AutoSwitchService;
+  readonly settings: CswapSettings;
   private readonly item: vscode.StatusBarItem;
   private readonly disposables: vscode.Disposable[] = [];
-  private clock: ReturnType<typeof setInterval> | undefined;
+  private readonly clock = new Ticker(() => this.render(), CLOCK_TICK_MS);
 
   constructor(private readonly deps: AutoSwitchDependencies) {
     const storage = deps.context.globalStorageUri.fsPath;
@@ -188,6 +170,7 @@ export class AutoSwitchController implements vscode.Disposable {
       lease,
       onNotice: (notice) => void this.notify(notice),
     });
+    this.settings = new CswapSettings({ cli: deps.cli, gate: deps.gate, refreshService: deps.refreshService, service: this.service, homeDir: deps.homeDir });
     // No id: grouped with the other Cswap items as one entry in the status bar's context menu.
     this.item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 99);
     this.item.name = STATUS_BAR_ENTRY_NAME;
@@ -213,9 +196,7 @@ export class AutoSwitchController implements vscode.Disposable {
   }
 
   dispose(): void {
-    if (this.clock !== undefined) {
-      clearInterval(this.clock);
-    }
+    this.clock.dispose();
     for (const disposable of this.disposables) {
       disposable.dispose();
     }
@@ -223,9 +204,10 @@ export class AutoSwitchController implements vscode.Disposable {
 
   // ---- Menu -----------------------------------------------------------------------------------
 
-  async openMenu(options: MenuOptions = {}): Promise<MenuResult> {
+  /** @param back shows the ← Back button (the menu was opened from another list). */
+  async openMenu(back = false): Promise<MenuResult> {
     for (;;) {
-      const result = await this.showMenuOnce(options);
+      const result = await this.showMenuOnce(back);
       // A sub-menu's ← Back returns here; everything else ends the menu.
       if (result !== 'again') {
         return result;
@@ -233,7 +215,7 @@ export class AutoSwitchController implements vscode.Disposable {
     }
   }
 
-  private async showMenuOnce(options: MenuOptions): Promise<MenuResult | 'again'> {
+  private async showMenuOnce(back: boolean): Promise<MenuResult | 'again'> {
     if (this.service.getState().rules === undefined) {
       // Rules are only loaded once auto-switch runs; read them so the menu shows the real strategy.
       await this.service.reloadRules();
@@ -272,7 +254,7 @@ export class AutoSwitchController implements vscode.Disposable {
       modeItem('notify', 'eye', t('check regularly and tell me when cswap would switch')),
       modeItem('switch', 'sync', t('let cswap switch accounts by itself')),
       { label: t('Tools'), kind: vscode.QuickPickItemKind.Separator },
-      { label: `$(lightbulb) ${t('Strategy…')}`, description: strategyLabel(state.rules?.strategy), action: () => this.chooseStrategy({ back: true }) },
+      { label: `$(lightbulb) ${t('Strategy…')}`, description: strategyLabel(state.rules?.strategy), action: () => this.chooseStrategy() },
       {
         label: `$(beaker) ${t('Preview now')}`,
         description: t('what cswap would do right now (dry run)'),
@@ -281,7 +263,7 @@ export class AutoSwitchController implements vscode.Disposable {
           return 'closed';
         },
       },
-      { label: `$(settings-gear) ${t('Rules…')}`, description: rulesSummary(state.rules), action: () => this.editRules({ back: true }) },
+      { label: `$(settings-gear) ${t('Rules…')}`, description: rulesSummary(state.rules), action: () => this.editRules() },
       {
         label: `$(output) ${t('Show log')}`,
         action: () => {
@@ -294,7 +276,7 @@ export class AutoSwitchController implements vscode.Disposable {
     const picked = await pickOne(items, {
       title: t('Cswap Auto-Switch ({0})', modeLabel(state.mode)),
       isActive: (item) => 'mode' in item && item.mode === state.mode,
-      back: options.back === true,
+      back,
     });
     if (picked === BACK) {
       return 'back';
@@ -314,7 +296,7 @@ export class AutoSwitchController implements vscode.Disposable {
 
   /** Returns false when the user declined turning automatic switching on. */
   async chooseMode(mode: AutoSwitchMode): Promise<boolean> {
-    if (mode === 'switch' && this.deps.configuration.autoSwitchMode() !== 'switch' && !(await this.confirmAutomaticSwitching(await this.freshRules()))) {
+    if (mode === 'switch' && this.deps.configuration.autoSwitchMode() !== 'switch' && !(await this.confirmAutomaticSwitching(await this.settings.read()))) {
       return false;
     }
     await this.deps.configuration.setAutoSwitchMode(mode);
@@ -326,7 +308,7 @@ export class AutoSwitchController implements vscode.Disposable {
    * switching.
    */
   async useConsumeFirst(): Promise<void> {
-    await this.enableWith(await this.freshRules(), [['autoswitch.strategy', CONSUME_FIRST]], CONSUME_FIRST);
+    await this.enableWith(await this.settings.read(), [['autoswitch.strategy', CONSUME_FIRST]], CONSUME_FIRST);
   }
 
   /** Automatic switching at cswap's highest threshold, with the weekly line following it. */
@@ -345,7 +327,7 @@ export class AutoSwitchController implements vscode.Disposable {
    * strategy stays as chosen). Off: automatic switching stops; the threshold stays for next time.
    */
   async toggleSwitchAtLimit(): Promise<void> {
-    const rules = await this.freshRules();
+    const rules = await this.settings.read();
     if (this.isSwitchingAtLimit()) {
       await this.deps.configuration.setAutoSwitchMode('off');
       void vscode.window.showInformationMessage(t('Automatic switching is off.'));
@@ -359,149 +341,16 @@ export class AutoSwitchController implements vscode.Disposable {
     await this.enableWith(rules, writes);
   }
 
-  /** `run.shareHistory`: whether accounts opened with `cswap run` see one shared conversation history. */
-  async chooseShareHistory(options: MenuOptions = {}): Promise<MenuResult> {
-    // Shared is cswap's default, also assumed when its settings cannot be read.
-    const current = shareHistoryOn(await this.freshRules()) ?? true;
-    return this.pickSetting(
-      t('Chat history across accounts'),
-      t('These are cswap settings; they also apply to `cswap run` in a terminal.'),
-      [
-        { label: t('Shared'), detail: t('Every account opened with "Open Claude Code as…" sees the same conversations (/resume) and prompt history. cswap default.'), value: true },
-        { label: t('Separate per account'), detail: t('Each account keeps its own conversations.'), value: false },
-      ],
-      current,
-      options,
-      (value) => this.applyRule('run.shareHistory', String(value)),
-    );
-  }
-
-  /**
-   * `usage.headerProbe` / `usage.fableProbe`: the usage endpoint never answers a setup-token account,
-   * so cswap can read its usage from a 1-token request's headers instead, which spends quota.
-   */
-  async chooseTokenUsage(options: MenuOptions = {}): Promise<MenuResult> {
-    const rules = await this.freshRules();
-    const limits = this.limits();
-    return this.pickSetting<TokenUsageLevel>(
-      t('Usage of token accounts'),
-      t('Only for accounts added with a setup-token. These are cswap settings.'),
-      [
-        { label: t('Off'), detail: t('Setup-token accounts show "usage unavailable". cswap default.'), value: 'off' },
-        { label: tokenUsageLabel('haiku', t, limits), detail: t('Each check sends a 1-token Haiku request from that account.'), value: 'haiku' },
-        { label: tokenUsageLabel('fable', t, limits), detail: t('Also a 1-token Fable request per check, which spends Fable quota.'), value: 'fable' },
-      ],
-      tokenUsageLevel(rules),
-      options,
-      async (level) => {
-        // Fable first when turning off, Haiku first when turning on: the Fable probe needs the Haiku one.
-        const writes: Array<[AutoSwitchRuleKey, string]> = [
-          ['usage.headerProbe', String(level !== 'off')],
-          ['usage.fableProbe', String(level === 'fable')],
-        ];
-        for (const [key, value] of level === 'off' ? writes.reverse() : writes) {
-          if (rules !== undefined && ruleMatches(rules, key, value)) {
-            continue;
-          }
-          if (!(await this.applyRule(key, value))) {
-            break;
-          }
-        }
-      },
-    );
-  }
-
-  /**
-   * `claude.disableAccountDialog` (cswap 1.6). Claude Code ties an open session to the account that
-   * started it: after a switch each session stops and asks, and one working in the background is
-   * ended. cswap can turn that question off in Claude Code's own settings.json, for sessions started
-   * afterwards; their conversation then goes on, on the new account. Asked before turning it on.
-   */
-  async chooseAccountDialog(options: MenuOptions = {}): Promise<MenuResult> {
-    const rules = await this.freshRules();
-    if (!(await this.hasSetting(rules, 'claude.disableAccountDialog', t('Open sessions after a switch'), '1.6'))) {
-      return 'done';
-    }
-    return this.pickSetting(
-      t('Open sessions after a switch'),
-      t("A cswap setting that changes Claude Code's settings.json, for sessions started afterwards."),
-      [
-        {
-          label: t('Ask first'),
-          detail: t('Claude Code default. After a switch each open session stops and asks whether to go on with the new account; one working in the background is ended.'),
-          value: false,
-        },
-        {
-          label: t('Carry on without asking'),
-          detail: t('Open sessions keep working, on the account switched to, which gets their conversation so far.'),
-          value: true,
-        },
-      ],
-      rules?.disableAccountDialog ?? false,
-      options,
-      async (carryOn) => {
-        if (carryOn && !(await this.confirmCarryOn())) {
-          return;
-        }
-        if (await this.applyRule('claude.disableAccountDialog', String(carryOn))) {
-          void vscode.window.showInformationMessage(
-            carryOn
-              ? t('Claude Code sessions started from now on carry on after a switch. Restart the open ones for it to apply to them.')
-              : t('Claude Code sessions started from now on ask again after a switch.'),
-          );
-        }
-      },
-    );
-  }
-
-  private async confirmCarryOn(): Promise<boolean> {
-    const proceed = t('Carry On');
-    const choice = await confirm(
-      {
-        question: t('Let Claude Code sessions carry on after a switch?'),
-        detail: [
-          t("cswap sets CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 in Claude Code's own settings.json."),
-          t('A session started from then on keeps working after a switch, on the new account, and that account gets the conversation so far. Sessions already open keep asking until restarted; an organization that limits data retention may still ask.'),
-        ],
-      },
-      proceed,
-    );
-    return choice === proceed;
-  }
-
-  /** `usage.requestLog` (cswap 1.3): one line per usage request in cswap's log, to trace a refused (429) reading. */
-  async chooseRequestLog(options: MenuOptions = {}): Promise<MenuResult> {
-    const rules = await this.freshRules();
-    if (!(await this.hasSetting(rules, 'usage.requestLog', t('Usage request log'), '1.3'))) {
-      return 'done';
-    }
-    return this.pickSetting(
-      t('Usage request log'),
-      t('A cswap setting, for tracing why usage readings fail.'),
-      [
-        { label: t('Off'), detail: t('cswap default.'), value: false },
-        {
-          label: t('On'),
-          detail: t("cswap writes one line per usage request to its log file (account slot, request id), no tokens. For a report to cswap's author when readings keep failing."),
-          value: true,
-        },
-      ],
-      rules?.requestLog ?? false,
-      options,
-      (value) => this.applyRule('usage.requestLog', String(value)),
-    );
-  }
-
   /**
    * `autoswitch.includeApiKeyAccounts`: whether auto-switch and the strategies may move onto accounts
    * added with an API key. Those bill per token instead of using a plan's quota, so it is off by default.
    */
-  async chooseApiKeyAccounts(options: MenuOptions = {}): Promise<MenuResult> {
-    const rules = await this.freshRules();
-    if (!(await this.hasSetting(rules, 'autoswitch.includeApiKeyAccounts', t('API-key accounts'), '1.2'))) {
+  async chooseApiKeyAccounts(): Promise<MenuResult> {
+    const rules = await this.settings.read();
+    if (!(await this.settings.has(rules, 'autoswitch.includeApiKeyAccounts', t('API-key accounts')))) {
       return 'done';
     }
-    return this.pickSetting(
+    return this.settings.pick(
       t('API-key accounts'),
       t('These are cswap settings; they also apply to `cswap auto` in a terminal.'),
       [
@@ -509,7 +358,6 @@ export class AutoSwitchController implements vscode.Disposable {
         { label: t('Included'), detail: t('Automatic switches may land on them. API keys are billed per token, not from a plan.'), value: true },
       ],
       rules?.includeApiKeyAccounts ?? false,
-      options,
       async (include) => {
         if (include && !(await this.confirmApiKeyAccounts())) {
           return;
@@ -532,91 +380,18 @@ export class AutoSwitchController implements vscode.Disposable {
     return choice === proceed;
   }
 
-  /** `ui.theme` and `ui.orgTag`: how cswap's own output looks in a terminal (`cswap run`, sign-in, `cswap list`). */
-  async chooseTerminalLook(options: MenuOptions = {}): Promise<MenuResult> {
-    let focus: 'ui.theme' | 'ui.orgTag' = 'ui.theme';
-    for (;;) {
-      const rules = await this.freshRules();
-      const picked = await pickOne(
-        [
-          { label: `$(paintcan) ${t('Colours')}`, description: cswapThemeLabel(rules?.theme, t), key: 'ui.theme' as const },
-          { label: `$(organization) ${t('[org] tag beside accounts')}`, description: orgTagLabel(rules?.orgTag, t), key: 'ui.orgTag' as const },
-        ],
-        {
-          title: t('cswap in the terminal'),
-          placeholder: t('These are cswap settings for its own output in a terminal.'),
-          back: options.back === true,
-          isActive: (item) => item.key === focus,
-        },
-      );
-      if (picked === BACK) {
-        return 'back';
-      }
-      if (picked === undefined) {
-        return 'closed';
-      }
-      focus = picked.key;
-      if (!(await this.hasSetting(rules, picked.key, picked.key === 'ui.theme' ? t('Colours') : t('[org] tag beside accounts'), '1.2'))) {
-        return 'done';
-      }
-      const result =
-        picked.key === 'ui.theme'
-          ? await this.pickSetting(
-              t('Colours'),
-              t('Colours of cswap output in a terminal.'),
-              CSWAP_THEMES.map((value) => ({ label: cswapThemeLabel(value, t), ...(value === 'auto' ? { detail: t('cswap asks the terminal for its background colour.') } : {}), value })),
-              rules?.theme,
-              { back: true },
-              (value) => this.applyRule('ui.theme', value),
-            )
-          : await this.pickSetting(
-              t('[org] tag beside accounts'),
-              t('Marks accounts of an organization in cswap output.'),
-              ORG_TAG_MODES.map((value) => ({ label: orgTagLabel(value, t), value })),
-              rules?.orgTag,
-              { back: true },
-              (value) => this.applyRule('ui.orgTag', value),
-            );
-      if (result === 'closed') {
-        return 'closed';
-      }
-    }
-  }
-
-  /** `updates.check`: cswap's own daily look at PyPI, which prints a hint in its terminal output. */
-  async toggleCswapUpdateHint(): Promise<void> {
-    const rules = await this.freshRules();
-    // A toggle needs the current value: never write one guessed from settings that did not load.
-    if (rules === undefined || (knowsSetting(rules, 'updates.check') && rules.updatesCheck === undefined)) {
-      void vscode.window.showWarningMessage(t('cswap settings could not be read; try again or check Cswap: Show Diagnostics.'));
-      return;
-    }
-    if (await this.hasSetting(rules, 'updates.check', t("Update hint in cswap's output"), '1.2')) {
-      await this.applyRule('updates.check', String(rules.updatesCheck === false));
-    }
-  }
-
-  /** Whether the installed cswap has this setting; offers the update when it does not. */
-  private async hasSetting(rules: AutoSwitchRules | undefined, key: AutoSwitchRuleKey, name: string, since: string): Promise<boolean> {
-    if (knowsSetting(rules, key)) {
-      return true;
-    }
-    await offerCswapUpdate(t('"{0}" needs cswap {1} or newer.', name, since));
-    return false;
-  }
-
   /**
    * `autoswitch.model`: whether per-model weekly limits (e.g. Fable) count when cswap picks an
    * account. Used by manual "most headroom" / "next available" switches and by auto-switch alike.
    */
-  async chooseModel(options: MenuOptions = {}): Promise<MenuResult> {
-    const rules = await this.freshRules();
+  async chooseModel(): Promise<MenuResult> {
+    const rules = await this.settings.read();
     const known = [
       ...new Set(
         (this.deps.refreshService.getState().snapshot?.accounts ?? []).flatMap((account) => (account.usage?.scoped ?? []).map((scope) => scope.name)),
       ),
     ].filter((name) => validateRuleInput('autoswitch.model', name).ok && name.toLowerCase() !== 'all');
-    return this.pickSetting(
+    return this.settings.pick(
       t('Per-model limits'),
       t('These are cswap settings; they also apply to `cswap auto` in a terminal.'),
       [
@@ -625,7 +400,6 @@ export class AutoSwitchController implements vscode.Disposable {
         ...known.map((name) => ({ label: name, detail: t('Also count the {0} weekly limit when picking an account.', name), value: name })),
       ],
       rules?.model ?? '',
-      options,
       (value) => this.applyRule('autoswitch.model', value),
     );
   }
@@ -633,10 +407,10 @@ export class AutoSwitchController implements vscode.Disposable {
   /**
    * Picks one of cswap's auto-switch strategies (or cswap's default) and saves it in cswap's config.
    */
-  async chooseStrategy(options: MenuOptions = {}): Promise<MenuResult> {
-    const rules = await this.freshRules();
+  async chooseStrategy(): Promise<MenuResult> {
+    const rules = await this.settings.read();
     const customized = (rules?.customized ?? []).includes('autoswitch.strategy');
-    return this.pickSetting<string>(
+    return this.settings.pick<string>(
       t('Auto-switch strategy'),
       t('These are cswap settings; they also apply to `cswap auto` in a terminal.'),
       [
@@ -649,35 +423,8 @@ export class AutoSwitchController implements vscode.Disposable {
         ...(customized ? [{ label: `$(discard) ${t('Reset to default')}`, value: '' }] : []),
       ],
       rules?.strategy,
-      options,
       (value) => this.applyRule('autoswitch.strategy', value),
     );
-  }
-
-  /**
-   * A one-of-many cswap setting: the current value is marked and highlighted, ← Back when asked for,
-   * and `save` runs only when the choice differs from the current value.
-   */
-  private async pickSetting<T>(
-    title: string,
-    placeholder: string,
-    choices: Array<vscode.QuickPickItem & { readonly value: T }>,
-    current: T | undefined,
-    options: MenuOptions,
-    save: (value: T) => Promise<unknown>,
-  ): Promise<MenuResult> {
-    const items = choices.map((item) => (item.value === current ? { ...item, description: t('current') } : item));
-    const picked = await pickOne(items, { title, placeholder, isActive: (item) => item.value === current, back: options.back === true });
-    if (picked === BACK) {
-      return 'back';
-    }
-    if (picked === undefined) {
-      return 'closed';
-    }
-    if (picked.value !== current) {
-      await save(picked.value);
-    }
-    return 'done';
   }
 
   /**
@@ -701,11 +448,6 @@ export class AutoSwitchController implements vscode.Disposable {
     if (enabling) {
       await this.deps.configuration.setAutoSwitchMode('switch');
     }
-  }
-
-  /** cswap's settings read again, or the last ones known when they cannot be read. */
-  private async freshRules(): Promise<AutoSwitchRules | undefined> {
-    return (await this.service.reloadRules()) ?? this.service.getState().rules;
   }
 
   private async confirmAutomaticSwitching(loaded: AutoSwitchRules | undefined, strategy?: AutoSwitchStrategy): Promise<boolean> {
@@ -762,17 +504,17 @@ export class AutoSwitchController implements vscode.Disposable {
   }
 
   /** cswap's auto-switch rules; after each change the list shows again with the new values. */
-  async editRules(options: MenuOptions = {}): Promise<MenuResult> {
-    for (;;) {
-      const result = await this.editRuleOnce(options);
+  async editRules(): Promise<MenuResult> {
+    // A change made here has read them back.
+    for (let rules = await this.settings.read(); ; rules = await this.service.knownRules()) {
+      const result = await this.editRuleOnce(rules);
       if (result !== 'again') {
         return result;
       }
     }
   }
 
-  private async editRuleOnce(options: MenuOptions): Promise<MenuResult | 'again'> {
-    const rules = await this.freshRules();
+  private async editRuleOnce(rules: AutoSwitchRules | undefined): Promise<MenuResult | 'again'> {
     const valueText = (value: number | string | undefined, suffix = '') => (value === undefined ? t('not set') : `${value}${suffix}`);
     const limits = this.limits();
     const weeklySet = rules?.weeklyThreshold !== undefined;
@@ -810,7 +552,7 @@ export class AutoSwitchController implements vscode.Disposable {
         detail: entry.help,
         entry,
       })),
-      { title: t('Cswap auto-switch rules'), placeholder: t('These are cswap settings; they also apply to `cswap auto` in a terminal.'), back: options.back === true },
+      { title: t('Cswap auto-switch rules'), placeholder: t('These are cswap settings; they also apply to `cswap auto` in a terminal.'), back: true },
     );
     if (picked === BACK) {
       return 'back';
@@ -820,10 +562,10 @@ export class AutoSwitchController implements vscode.Disposable {
     }
     const key = picked.entry.key;
     if (key === 'autoswitch.strategy') {
-      return (await this.chooseStrategy({ back: true })) === 'closed' ? 'closed' : 'again';
+      return (await this.chooseStrategy()) === 'closed' ? 'closed' : 'again';
     }
     if (key === 'autoswitch.includeApiKeyAccounts') {
-      return (await this.chooseApiKeyAccounts({ back: true })) === 'closed' ? 'closed' : 'again';
+      return (await this.chooseApiKeyAccounts()) === 'closed' ? 'closed' : 'again';
     }
     const newValue = await askWithBack({
       title: picked.entry.label,
@@ -854,47 +596,17 @@ export class AutoSwitchController implements vscode.Disposable {
     return limitProfileOf(this.deps.refreshService.getState().snapshot);
   }
 
-  /** Saves one rule in cswap's config and verifies it by reading the config back. */
+  /** Saves one auto-switch rule and says what the rules are now. */
   private async applyRule(key: AutoSwitchRuleKey, value: string): Promise<boolean> {
-    const outcome = await this.deps.gate.run(async () => {
-      if (value === '') {
-        return this.deps.cli.resetAutoSwitchRule(key);
-      }
-      const validated = validateRuleInput(key, value);
-      if (!validated.ok) {
-        return undefined;
-      }
-      return this.deps.cli.setAutoSwitchRule(ruleUpdate(key, validated.value));
-    });
-    if (outcome === undefined) {
-      void vscode.window.showInformationMessage(t('Another cswap operation is in progress. Try again when it finishes.'));
+    if (!(await this.settings.write(key, value))) {
       return false;
     }
-    if (!outcome.ok) {
-      const detail = outcome.error.detail ? ` ${outcome.error.detail}` : '';
-      void vscode.window.showErrorMessage(neutralizeLinks(`${describeCliError(outcome.error)}${detail}`));
-      return false;
-    }
-    const rules = await this.service.reloadRules();
-    if (rules === undefined) {
-      void vscode.window.showWarningMessage(t('The rule was saved, but cswap settings could not be read back.'));
-      return false;
-    }
-    this.render();
-    if (!ruleMatches(rules, key, value)) {
-      void vscode.window.showWarningMessage(t('cswap accepted the change, but reading the settings back shows a different value.'));
-      return false;
-    }
-    // Other settings need no message: the list they were picked from shows the new value.
-    if (key.startsWith('autoswitch.')) {
-      void vscode.window.showInformationMessage(neutralizeLinks(t('Cswap auto-switch rules: {0}.', rulesSummary(rules))));
-    }
+    void vscode.window.showInformationMessage(neutralizeLinks(t('Cswap auto-switch rules: {0}.', rulesSummary(this.service.getState().rules))));
     return true;
   }
 
-  private switchDeps() {
-    const { refreshService, switchService, configuration, homeDir } = this.deps;
-    return { refreshService, switchService, configuration, homeDir, sessionsCarryOn: () => this.service.getState().rules?.disableAccountDialog };
+  private switchDeps(): SwitchFlowDependencies {
+    return { ...this.deps, autoSwitch: this.service };
   }
 
   private blockedText(earliestResetAt: string | undefined): string {
@@ -973,13 +685,10 @@ export class AutoSwitchController implements vscode.Disposable {
     const state = this.service.getState();
     if (state.mode === 'off') {
       this.item.hide();
-      if (this.clock !== undefined) {
-        clearInterval(this.clock);
-        this.clock = undefined;
-      }
+      this.clock.setRunning(false);
       return;
     }
-    this.clock ??= setInterval(() => this.render(), CLOCK_TICK_MS);
+    this.clock.setRunning(true);
     // Icon only (sync = switches automatically, eye = notify only, spinning = checking now); the
     // tooltip carries the mode, rules and last check.
     const icon = state.ticking ? 'sync~spin' : state.mode === 'switch' ? 'sync' : 'eye';

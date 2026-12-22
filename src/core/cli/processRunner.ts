@@ -85,12 +85,9 @@ class BoundedBuffer {
   }
 }
 
-function errorCodeOf(error: unknown): string | undefined {
-  if (error && typeof error === 'object' && 'code' in error) {
-    const code = error.code;
-    return typeof code === 'string' ? code : undefined;
-  }
-  return undefined;
+/** The Node/OS code of an error, such as `ENOENT`. */
+export function errorCodeOf(error: unknown): string | undefined {
+  return error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
 }
 
 export function classifySpawnError(code: string | undefined): ProcessFailureKind {

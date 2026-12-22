@@ -40,7 +40,8 @@
     "theme": "dark"
   },
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onWebviewPanel:cswapManager.dashboard"
   ],
   "main": "./dist/extension.js",
   "capabilities": {
@@ -370,6 +371,11 @@
       {
         "command": "cswapManager.signInAgain",
         "title": "%command.signInAgain.title%",
+        "category": "Cswap"
+      },
+      {
+        "command": "cswapManager.signInExpired",
+        "title": "%command.signInExpired.title%",
         "category": "Cswap"
       },
       {
@@ -825,6 +831,12 @@
           "default": true,
           "order": 3.35,
           "markdownDescription": "%config.statusBarCountdown.description%"
+        },
+        "cswapManager.statusBar.usableAccounts": {
+          "type": "boolean",
+          "default": true,
+          "order": 3.34,
+          "markdownDescription": "%config.statusBarUsableAccounts.description%"
         },
         "cswapManager.statusBar.buttons": {
           "type": "array",

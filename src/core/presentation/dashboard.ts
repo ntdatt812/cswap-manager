@@ -18,11 +18,14 @@ import type { CliError } from '../cli/cliErrors';
 import { displayNameKey } from '../model/displayNames';
 import { HISTORY_SPAN_MS, pointValue, summarizeWindow, type UsageHistory, type UsagePoint } from '../model/usageHistory';
 import type { Account, AccountUsage, AccountsSnapshot, UsageMetrics } from '../model/types';
+import { epochOf } from '../model/time';
+import { activeAccount } from '../model/reconcile';
 import type { AccountsState, FreshnessAssessment } from '../service/refreshService';
 import {
   accountLevel,
   accountName,
   countdownDue,
+  paceRows,
   hasCustomName,
   describeView,
   hasUnavailableUsage,
@@ -33,12 +36,11 @@ import {
   type PresentationOptions,
   type Translate,
 } from './accountTree';
-import { compactDuration, epochOf, formatPercent, maxUsagePct, usageAgeMs, usageLevel, WEEKLY_WINDOW, windowLabel } from './format';
-import { reportedWindowKeys } from './limits';
-import { accountActions, manageRows } from './accountActions';
+import { clamp, compactDuration, formatPercent, maxUsagePct, usageAgeMs, usageLevel, WEEKLY_WINDOW, windowLabel, fullestWindow, soonestReset } from './format';
+import { reportedWindowKeys, planName } from './limits';
+import { manageRows } from './accountActions';
 import { buildCapacity, buildInsights, buildTimeline } from './dashboardInsights';
 import { autoSwitchModeLabel, autoSwitchStrategyLabel } from './quickSettings';
-import { fullestWindow } from './statusBar';
 import { usageStatusText, usageStatusTone } from './usageStatus';
 import { accountWithoutPassedResets, withoutPassedResets } from './passedResets';
 
@@ -92,7 +94,6 @@ export function dashboardStrings(t: Translate): DashboardStrings {
     columnPlan: t('Plan'),
     columnUsage: t('Usage'),
     columnReset: t('Next reset'),
-    columnStatus: t('Status'),
     sortBy: t('Sort by {0}', '{0}'),
     noSelection: t('Select an account to see its details.'),
     noMatches: t('No accounts match the search.'),
@@ -133,19 +134,7 @@ function meter(id: string, label: string, metrics: UsageMetrics, options: Presen
   if (money !== undefined) {
     facts.push({ label: t('Spent / limit'), value: money });
   }
-  if (metrics.expectedPct !== undefined) {
-    facts.push({ label: t('Even pace by now'), value: formatPercent(metrics.expectedPct) });
-  }
-  if (metrics.aheadOfPace !== undefined) {
-    facts.push({ label: t('Ahead of pace'), value: metrics.aheadOfPace ? t('yes') : t('no') });
-  }
-  const projected = epochOf(metrics.projectedExhaustionAt);
-  if (projected !== undefined) {
-    facts.push({ label: t('Projected exhaustion'), value: options.formatDateTime(projected) });
-  }
-  if (metrics.willLastToReset !== undefined) {
-    facts.push({ label: t('Lasts until reset'), value: metrics.willLastToReset ? t('yes') : t('no') });
-  }
+  facts.push(...paceRows(metrics, options));
   const caption = resetCaption(metrics.resetsAt, options);
   return {
     id,
@@ -179,7 +168,7 @@ function statusOf(account: Account, active: boolean, t: Translate): { text: stri
     parts.push(t('Disabled'));
     tones.push('neutral');
   }
-  if (account.usageStatus !== undefined && hasUnavailableUsage(account)) {
+  if (hasUnavailableUsage(account)) {
     parts.push(usageStatusText(account.usageStatus, t));
     tones.push(usageStatusTone(account.usageStatus));
   } else if (account.usage === undefined) {
@@ -197,7 +186,7 @@ function usageSection(account: Account, active: boolean, options: PresentationOp
   const { t } = options;
   const sections: DetailSection[] = [];
   const notes: string[] = [];
-  if (account.usageStatus !== undefined && hasUnavailableUsage(account)) {
+  if (hasUnavailableUsage(account)) {
     notes.push(t('Usage status: {0}.', usageStatusText(account.usageStatus, t)));
   }
   if (account.usageError !== undefined) {
@@ -329,13 +318,11 @@ function sparkline(windowKey: string, points: readonly UsagePoint[], options: Da
   const summary = summarizeWindow(points, windowKey, now);
   const label = windowLabel(windowKey);
   const start = now - HISTORY_SPAN_MS;
-  const clamp = (value: number) => Math.max(0, Math.min(100, value));
   const latest = summary.points[summary.points.length - 1];
   const caption = summary.averagePerDay === undefined ? t('Not enough readings yet') : t('about {0} per day (measured)', formatPercent(summary.averagePerDay));
   return {
-    id: `history:${windowKey}`,
     label,
-    points: summary.points.map((point) => ({ x: Math.round(clamp(((point.at - start) / HISTORY_SPAN_MS) * 100) * 100) / 100, y: clamp(point.pct) })),
+    points: summary.points.map((point) => ({ x: Math.round(clamp(((point.at - start) / HISTORY_SPAN_MS) * 100, 0, 100) * 100) / 100, y: clamp(point.pct, 0, 100) })),
     caption,
     description:
       latest === undefined ? `${label}: ${caption}` : t('{0} over the last 7 days: {1} readings, latest {2}. {3}', label, summary.points.length, formatPercent(latest.pct), caption),
@@ -367,11 +354,11 @@ export function buildAccountDetail(read: Account, snapshot: AccountsSnapshot, op
   if (account.disabled === true) {
     badges.push({ text: t('Disabled'), tone: 'neutral' });
   }
-  const planLabel = account.plan?.displayName ?? account.plan?.label;
+  const planLabel = planName(account);
   if (planLabel !== undefined) {
     badges.push({ text: planLabel, tone: account.plan?.expired === true ? 'warning' : 'neutral' });
   }
-  if (account.usageStatus !== undefined && hasUnavailableUsage(account)) {
+  if (hasUnavailableUsage(account)) {
     badges.push({ text: usageStatusText(account.usageStatus, t), tone: usageStatusTone(account.usageStatus) });
   }
   const subtitle = [t('Slot {0}', account.slot), hasCustomName(account) ? account.email : undefined, shownOrganization(account)]
@@ -392,7 +379,6 @@ export function buildAccountDetail(read: Account, snapshot: AccountsSnapshot, op
       freshnessSection(account, snapshot, options),
     ],
     canSwitch: !active && !options.switching,
-    actions: accountActions(account, t),
   };
 }
 
@@ -426,11 +412,9 @@ function buildRow(account: Account, snapshot: AccountsSnapshot, options: Dashboa
   const status = statusOf(account, active, t);
   // The same status without "Active": only problems are flagged next to the name.
   const problems = statusOf(account, false, t);
-  const metrics: UsageMetrics[] = [...(account.usage?.windows ?? []), ...(account.usage?.scoped ?? [])];
-  const futureResets = metrics.map((entry) => epochOf(entry.resetsAt)).filter((epoch): epoch is number => epoch !== undefined && epoch > now);
-  const resetEpoch = futureResets.length === 0 ? undefined : Math.min(...futureResets);
+  const resetEpoch = soonestReset(account, now);
   const maxPct = maxUsagePct(account);
-  const plan = account.plan?.displayName ?? account.plan?.label;
+  const plan = planName(account);
   const name = accountName(account, t);
   const secondary = hasCustomName(account) ? account.email : undefined;
   const searchText = [String(account.slot), `#${account.slot}`, name, account.email, account.alias, account.organizationName, plan, account.plan?.tier, status.text]
@@ -468,12 +452,12 @@ function freshnessOf(state: AccountsState, options: DashboardOptions): { text: s
 
 function activeOverview(snapshot: AccountsSnapshot, options: DashboardOptions): ActiveOverview | undefined {
   const { t } = options;
-  const account = snapshot.accounts.find((candidate) => candidate.slot === snapshot.active.slot);
+  const account = activeAccount(snapshot);
   if (account === undefined) {
     return undefined;
   }
   const problems = statusOf(account, false, t);
-  const plan = account.plan?.displayName ?? account.plan?.label;
+  const plan = planName(account);
   return {
     slot: account.slot,
     name: accountName(account, t),
@@ -494,7 +478,6 @@ function autoSwitchOverview(options: DashboardOptions): AutoSwitchOverview | und
   return {
     value: autoSwitchModeLabel(auto.mode, t),
     ...(auto.mode === 'off' ? { detail: t('Switch by hand, or let cswap do it for you.') } : { detail: autoSwitchStrategyLabel(auto.strategy, t) }),
-    tone: auto.mode === 'switch' ? 'ok' : auto.mode === 'notify' ? 'active' : 'neutral',
   };
 }
 

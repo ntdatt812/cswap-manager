@@ -72,7 +72,7 @@ export function importUsageArgs(path: string, holdSeconds?: number): readonly st
 export function parseExportOutput(stderr: string): ParseResult<ExportResult> {
   const done = /Exported (\d+) account\(s\)/.exec(stderr);
   if (done === null) {
-    return { ok: false, reason: 'unexpected-shape', message: 'cswap export did not report a result.' };
+    return { ok: false, reason: 'unexpected-shape' };
   }
   return { ok: true, value: { exported: Number(done[1]), skipped: stderr.match(/^Skipping Account-\d+/gm)?.length ?? 0 } };
 }
@@ -81,7 +81,7 @@ export function parseExportOutput(stderr: string): ParseResult<ExportResult> {
 export function parseImportOutput(stderr: string): ParseResult<ImportResult> {
   const done = /Done: (\d+) imported, (\d+) overwritten, (\d+) skipped(?:, (\d+) replaced)?/.exec(stderr);
   if (done === null) {
-    return { ok: false, reason: 'unexpected-shape', message: 'cswap import did not report a result.' };
+    return { ok: false, reason: 'unexpected-shape' };
   }
   const live = /--switch-to (\d+) --force/.exec(stderr);
   return {
@@ -100,7 +100,7 @@ export function parseImportOutput(stderr: string): ParseResult<ImportResult> {
 export function parseImportUsageOutput(stderr: string): ParseResult<UsageImportResult> {
   const done = /Done: (\d+) adopted, (\d+) kept, (\d+) skipped/.exec(stderr);
   if (done === null) {
-    return { ok: false, reason: 'unexpected-shape', message: 'cswap import-usage did not report a result.' };
+    return { ok: false, reason: 'unexpected-shape' };
   }
   return { ok: true, value: { adopted: Number(done[1]), kept: Number(done[2]), skipped: Number(done[3]) } };
 }

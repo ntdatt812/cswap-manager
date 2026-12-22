@@ -4,7 +4,10 @@ import * as nodePath from 'node:path';
 import * as vscode from 'vscode';
 import type { CachedExecutableResolver } from '../core/cli/executableResolver';
 import type { CliVersion } from '../core/cli/version';
-import { SORT_ORDERS } from '../core/presentation/format';
+import { accountAt } from '../core/model/reconcile';
+import type { AccountsSnapshot } from '../core/model/types';
+import { slotLabel } from '../core/presentation/accountTree';
+import { BAR_STYLES, SORT_ORDERS } from '../core/presentation/format';
 import { limitProfileOf } from '../core/presentation/limits';
 import {
   LANGUAGE_SETTINGS,
@@ -37,7 +40,6 @@ import {
   type SettingKey,
   type StatusBarLook,
 } from '../core/presentation/quickSettings';
-import { BAR_STYLES } from '../core/presentation/format';
 import {
   DEFAULT_STATUS_BAR_PARTS,
   STATUS_BAR_BUTTONS,
@@ -46,29 +48,31 @@ import {
   type StatusBarButton,
   type StatusBarPart,
 } from '../core/presentation/statusBar';
-import type { AutoSwitchController, MenuResult } from './autoSwitchController';
+import type { AutoSwitchController } from './autoSwitchController';
 import type { ExtensionConfiguration, UserSettingKey } from './configuration';
+import type { MenuResult } from './cswapSettings';
 import { setThemedDialogs, themedDialogsOn } from './dialogStyle';
-import type { AccountsSnapshot } from '../core/model/types';
-import { slotLabel } from '../core/presentation/accountTree';
 import { t } from './presentation';
 import type { ProjectAccounts } from './projectAccounts';
 import { askWithBack, BACK, pickMany, pickOne, showPicker, type Back } from './quickPick';
 import { offerReload, showSaveFailed } from './settingErrors';
-import { statusBarButtonIcon, type StatusBarController } from './statusBarController';
+import type { SignInReminders } from './signInReminders';
+import { statusBarButtonIcon, type StatusBarController, type StatusBarPreview } from './statusBarController';
 
 export interface QuickSettingsDependencies {
   readonly configuration: ExtensionConfiguration;
   readonly autoSwitch: AutoSwitchController;
   readonly statusBar: StatusBarController;
   /** For names of mapped accounts. */
-  readonly refreshService?: { getState(): { readonly snapshot?: AccountsSnapshot } };
+  readonly refreshService: { getState(): { readonly snapshot?: AccountsSnapshot } };
   /** Account mapped to the open project folder (`cswap map`). */
-  readonly projectAccounts?: Pick<ProjectAccounts, 'currentMapping' | 'assign' | 'load'>;
+  readonly projectAccounts: Pick<ProjectAccounts, 'currentMapping' | 'assign' | 'load'>;
   /** Where cswap is found now, for the cswap path screen. */
-  readonly resolver?: Pick<CachedExecutableResolver, 'resolve'>;
+  readonly resolver: Pick<CachedExecutableResolver, 'resolve'>;
+  /** Which accounts that need signing in again are reminded about. */
+  readonly signInReminders: Pick<SignInReminders, 'choices' | 'chooseReminded'>;
   /** Known cswap version / newer release, for the Advanced row. */
-  readonly updateCheck?: { getState(): { readonly current?: CliVersion; readonly latest?: CliVersion } };
+  readonly updateCheck: { getState(): { readonly current?: CliVersion; readonly latest?: CliVersion } };
 }
 
 /**
@@ -79,7 +83,7 @@ type Outcome = 'list' | 'close';
 
 /** The open project's account; undefined when no folder is open. Names the folder in a multi-root workspace. */
 function projectAccountText(deps: QuickSettingsDependencies): string | undefined {
-  const mapping = deps.projectAccounts?.currentMapping();
+  const mapping = deps.projectAccounts.currentMapping();
   if (mapping === undefined) {
     return undefined;
   }
@@ -89,16 +93,19 @@ function projectAccountText(deps: QuickSettingsDependencies): string | undefined
   } else if (mapping.slot === undefined) {
     text = t('not assigned');
   } else {
-    const account = deps.refreshService?.getState().snapshot?.accounts.find((candidate) => candidate.slot === mapping.slot);
+    const account = accountAt(deps.refreshService.getState().snapshot, mapping.slot);
     text = account === undefined ? `#${mapping.slot}` : slotLabel(account, t);
   }
   return (vscode.workspace.workspaceFolders?.length ?? 0) > 1 ? `${text} (${mapping.folderName})` : text;
 }
 
+const onOffLabel = (on: boolean): string => (on ? t('On') : t('Off'));
+
 const fromMenu = (result: MenuResult): Outcome => (result === 'closed' ? 'close' : 'list');
 
 type RowItem = vscode.QuickPickItem & { readonly key?: SettingKey };
 type ValueItem<T> = vscode.QuickPickItem & { readonly value: T };
+type ValueOption<T> = { readonly value: T; readonly label: string; readonly detail?: string; readonly description?: string };
 
 function displayPath(path: string): string {
   const home = os.homedir();
@@ -109,7 +116,7 @@ function currentValues(deps: QuickSettingsDependencies): QuickSettingsValues {
   const { configuration } = deps;
   const rules = deps.autoSwitch.service.getState().rules;
   const projectAccount = projectAccountText(deps);
-  const update = deps.updateCheck?.getState();
+  const update = deps.updateCheck.getState();
   return {
     language: configuration.languageSetting(),
     confirmSwitch: configuration.confirmSwitch(),
@@ -123,7 +130,7 @@ function currentValues(deps: QuickSettingsDependencies): QuickSettingsValues {
     accountDialog: cswapSettingValue(rules, 'claude.disableAccountDialog', rules?.disableAccountDialog === true),
     requestLog: cswapSettingValue(rules, 'usage.requestLog', rules?.requestLog === true),
     ...(rules === undefined ? {} : { terminalLook: { ...(rules.theme === undefined ? {} : { theme: rules.theme }), ...(rules.orgTag === undefined ? {} : { orgTag: rules.orgTag }) } }),
-    limits: limitProfileOf(deps.refreshService?.getState().snapshot),
+    limits: limitProfileOf(deps.refreshService.getState().snapshot),
     statusBarParts: configuration.statusBarParts(),
     statusBarButtons: configuration.statusBarButtons(),
     barStyle: configuration.barStyle(),
@@ -133,8 +140,8 @@ function currentValues(deps: QuickSettingsDependencies): QuickSettingsValues {
     cliPath: displayPath(configuration.cliPath()),
     timeoutSeconds: Math.round(configuration.cliRunSettings().timeoutMs / 1000),
     ...(projectAccount === undefined ? {} : { projectAccount }),
-    ...(update?.current === undefined ? {} : { cswapVersion: update.current }),
-    ...(update?.latest === undefined ? {} : { cswapLatest: update.latest }),
+    ...(update.current === undefined ? {} : { cswapVersion: update.current }),
+    ...(update.latest === undefined ? {} : { cswapLatest: update.latest }),
     cswapUpdates: { daily: configuration.checkCswapUpdates(), automatic: configuration.autoUpdateCswap() },
     themedDialogs: themedDialogsOn(),
   };
@@ -193,7 +200,7 @@ function pickRow(deps: QuickSettingsDependencies, focus: SettingKey | undefined,
     if (deps.autoSwitch.service.getState().rules === undefined) {
       loads.push(deps.autoSwitch.service.reloadRules());
     }
-    if (deps.projectAccounts?.currentMapping()?.unknown === true) {
+    if (deps.projectAccounts.currentMapping()?.unknown === true) {
       loads.push(deps.projectAccounts.load());
     }
     for (const load of loads) {
@@ -238,7 +245,7 @@ function pickRow(deps: QuickSettingsDependencies, focus: SettingKey | undefined,
 /** A one-of-many screen with the current value highlighted and a ← Back button. */
 async function chooseValue<T>(
   title: string,
-  options: ReadonlyArray<{ value: T; label: string; detail?: string; description?: string }>,
+  options: ReadonlyArray<ValueOption<T>>,
   current: T,
   onActive?: (value: T | undefined) => void,
 ): Promise<T | Back | undefined> {
@@ -283,8 +290,8 @@ function cliPathProblem(path: string): string | undefined {
 async function chooseCliPath(deps: QuickSettingsDependencies): Promise<Outcome> {
   const { configuration } = deps;
   const current = configuration.cliPath();
-  const resolution = await deps.resolver?.resolve();
-  const found = current === '' && resolution?.ok === true ? displayPath(resolution.path) : undefined;
+  const resolution = await deps.resolver.resolve();
+  const found = current === '' && resolution.ok ? displayPath(resolution.path) : undefined;
   type Choice = 'auto' | 'browse' | 'type' | 'settings';
   const choice = await chooseValue<Choice>(
     t('cswap path'),
@@ -348,12 +355,8 @@ async function chooseCliPath(deps: QuickSettingsDependencies): Promise<Outcome> 
     }
   }
   if (path !== (current === '' ? undefined : current)) {
-    try {
-      // The configuration listener re-resolves cswap and refreshes the accounts.
-      await configuration.setCliPath(path);
-    } catch (error) {
-      showSaveFailed(error);
-    }
+    // The configuration listener re-resolves cswap and refreshes the accounts.
+    await writeUserSetting(deps, 'cliPath', path);
   }
   return 'list';
 }
@@ -364,15 +367,24 @@ async function writeUserSetting(deps: QuickSettingsDependencies, key: UserSettin
   }
 }
 
-/** Shows a one-of-many screen for a user setting and saves the choice. */
+/** Shows a one-of-many screen for a user setting (with `preview`, tried out on the status bar) and saves the choice. */
 async function editValue<T>(
   deps: QuickSettingsDependencies,
   key: UserSettingKey,
   title: string,
-  options: ReadonlyArray<{ value: T; label: string; description?: string }>,
+  options: ReadonlyArray<ValueOption<T>>,
   current: T,
+  preview?: (value: T) => StatusBarPreview,
 ): Promise<Outcome> {
-  const value = await chooseValue(title, options, current);
+  const value = await chooseValue(
+    title,
+    options,
+    current,
+    preview === undefined ? undefined : (active) => deps.statusBar.preview(active === undefined ? undefined : preview(active)),
+  );
+  if (preview !== undefined) {
+    deps.statusBar.preview(undefined);
+  }
   if (value === undefined) {
     return 'close';
   }
@@ -431,43 +443,27 @@ async function chooseParts(deps: QuickSettingsDependencies): Promise<Outcome> {
 }
 
 /** One style for every progress bar: sidebar, switch picker and status bar. */
-async function chooseBarStyle(deps: QuickSettingsDependencies): Promise<Outcome> {
-  const { statusBar, configuration } = deps;
-  const current = configuration.barStyle();
-  const value = await chooseValue(
+function chooseBarStyle(deps: QuickSettingsDependencies): Promise<Outcome> {
+  return editValue(
+    deps,
+    'display.barStyle',
     t('Progress bar style'),
     BAR_STYLES.map((style) => ({ value: style, label: barStyleLabel(style, t), description: barStyleSample(style), detail: barStylePrecision(style, t) })),
-    current,
+    deps.configuration.barStyle(),
     // The status bar previews the style when it shows a bar; the samples show it either way.
-    (style) => statusBar.preview(style === undefined ? undefined : { barStyle: style }),
+    (barStyle) => ({ barStyle }),
   );
-  statusBar.preview(undefined);
-  if (value === undefined) {
-    return 'close';
-  }
-  if (value !== BACK && value !== current) {
-    await writeUserSetting(deps, 'display.barStyle', value);
-  }
-  return 'list';
 }
 
-async function chooseColors(deps: QuickSettingsDependencies): Promise<Outcome> {
-  const { statusBar, configuration } = deps;
-  const current = configuration.statusBarColors();
-  const value = await chooseValue(
+function chooseColors(deps: QuickSettingsDependencies): Promise<Outcome> {
+  return editValue(
+    deps,
+    'statusBar.colors',
     t('Warning colours'),
     STATUS_BAR_COLORS.map((colors) => ({ value: colors, label: statusBarColorsLabel(colors, t) })),
-    current,
-    (colors) => statusBar.preview(colors === undefined ? undefined : { colors }),
+    deps.configuration.statusBarColors(),
+    (colors) => ({ colors }),
   );
-  statusBar.preview(undefined);
-  if (value === undefined) {
-    return 'close';
-  }
-  if (value !== BACK && value !== current) {
-    await writeUserSetting(deps, 'statusBar.colors', value);
-  }
-  return 'list';
 }
 
 async function chooseButtons(deps: QuickSettingsDependencies): Promise<Outcome> {
@@ -499,7 +495,7 @@ async function chooseButtons(deps: QuickSettingsDependencies): Promise<Outcome> 
   return 'list';
 }
 
-type PageAction = 'parts' | 'colors' | 'buttons' | 'countdown' | 'visibility';
+type PageAction = 'parts' | 'colors' | 'buttons' | 'usable' | 'countdown' | 'visibility';
 type PageItem = vscode.QuickPickItem & { readonly look?: StatusBarLook; readonly action?: PageAction };
 
 /**
@@ -527,7 +523,8 @@ async function openStatusBarPage(deps: QuickSettingsDependencies): Promise<Outco
         action: 'parts',
       },
       { label: `$(symbol-color) ${t('Warning colours')}`, description: statusBarColorsLabel(configuration.statusBarColors(), t), action: 'colors' },
-      { label: `$(watch) ${t('Countdown to the next refresh')}`, description: configuration.statusBarCountdown() ? t('On') : t('Off'), action: 'countdown' },
+      { label: `$(organization) ${t('How many accounts can be used now')}`, description: onOffLabel(configuration.statusBarUsableAccounts()), action: 'usable' },
+      { label: `$(watch) ${t('Countdown to the next refresh')}`, description: onOffLabel(configuration.statusBarCountdown()), action: 'countdown' },
       {
         label: `$(layout-statusbar) ${t('Buttons')}`,
         description: buttons.length === 0 ? t('none') : buttons.map((button) => `$(${statusBarButtonIcon(button)})`).join(' '),
@@ -567,6 +564,8 @@ async function openStatusBarPage(deps: QuickSettingsDependencies): Promise<Outco
       outcome = await chooseColors(deps);
     } else if (picked.action === 'buttons') {
       outcome = await chooseButtons(deps);
+    } else if (picked.action === 'usable') {
+      await writeUserSetting(deps, 'statusBar.usableAccounts', !configuration.statusBarUsableAccounts());
     } else if (picked.action === 'countdown') {
       await writeUserSetting(deps, 'statusBar.countdown', !configuration.statusBarCountdown());
     } else if (picked.action === 'visibility') {
@@ -587,7 +586,7 @@ async function openStatusBarPage(deps: QuickSettingsDependencies): Promise<Outco
 
 // ---- Notifications screen -----------------------------------------------------------------------
 
-type NotificationAction = 'weeklyReset' | 'usageAlert' | 'loginExpiry';
+type NotificationAction = 'weeklyReset' | 'usageAlert' | 'loginExpiry' | 'reminded';
 type NotificationItem = vscode.QuickPickItem & { readonly action: NotificationAction };
 
 /** Weekly reset and login expiry switch on/off; the usage alert opens a level picker. Each returns here. */
@@ -596,11 +595,11 @@ async function openNotificationsPage(deps: QuickSettingsDependencies): Promise<O
   let focus: NotificationAction = 'weeklyReset';
   for (;;) {
     const settings = configuration.notificationSettings();
-    const onOff = (on: boolean) => (on ? t('On') : t('Off'));
+    const signIns = settings.loginExpiry ? deps.signInReminders.choices() : undefined;
     const items: NotificationItem[] = [
       {
         label: `$(history) ${t('When a weekly limit resets')}`,
-        description: onOff(settings.weeklyReset),
+        description: onOffLabel(settings.weeklyReset),
         detail: t('With a button to switch to that account.'),
         action: 'weeklyReset',
       },
@@ -612,10 +611,24 @@ async function openNotificationsPage(deps: QuickSettingsDependencies): Promise<O
       },
       {
         label: `$(key) ${t('When a login is about to expire')}`,
-        description: onOff(settings.loginExpiry),
-        detail: t('3 days before, and once it has expired.'),
+        description: onOffLabel(settings.loginExpiry),
+        detail: t('3 days before. Once it has expired: every day and on the status bar, until you sign in again.'),
         action: 'loginExpiry',
       },
+      // Only while there is an account to choose about.
+      ...(signIns === undefined || signIns.needed.length === 0
+        ? []
+        : [
+            {
+              label: `$(bell) ${t('Accounts to remind about…')}`,
+              description: signIns.needed
+                .filter((account) => !signIns.muted.includes(account))
+                .map((account) => `#${account.slot}`)
+                .join(', '),
+              detail: signIns.muted.length === 0 ? t('All that need signing in again.') : t('Left out: {0}.', signIns.muted.map((account) => `#${account.slot}`).join(', ')),
+              action: 'reminded' as const,
+            },
+          ]),
     ];
     const picked = await pickOne(items, {
       title: t('Notifications'),
@@ -632,23 +645,21 @@ async function openNotificationsPage(deps: QuickSettingsDependencies): Promise<O
     focus = picked.action;
     switch (picked.action) {
       case 'weeklyReset':
-        await configuration.setNotifyOnWeeklyReset(!settings.weeklyReset);
+        await writeUserSetting(deps, 'notifyOnWeeklyReset', !settings.weeklyReset);
         break;
       case 'loginExpiry':
-        await configuration.setNotifyLoginExpiry(!settings.loginExpiry);
+        await writeUserSetting(deps, 'notifyLoginExpiry', !settings.loginExpiry);
+        break;
+      case 'reminded':
+        if ((await deps.signInReminders.chooseReminded(true)) === undefined) {
+          return 'close';
+        }
         break;
       case 'usageAlert': {
         const current = settings.usageAlertPct;
-        const value = await chooseValue(
-          t('When the active account nears its limit'),
-          usageAlertChoices(current).map((pct) => ({ value: pct, label: usageAlertLabel(pct, t) })),
-          current,
-        );
-        if (value === undefined) {
+        const choices = usageAlertChoices(current).map((pct) => ({ value: pct, label: usageAlertLabel(pct, t) }));
+        if ((await editValue(deps, 'notifyAtUsage', t('When the active account nears its limit'), choices, current)) === 'close') {
           return 'close';
-        }
-        if (value !== BACK && value !== current) {
-          await configuration.setNotifyAtUsage(value);
         }
         break;
       }
@@ -666,27 +677,26 @@ async function openCswapUpdatesPage(deps: QuickSettingsDependencies): Promise<Ou
   const { configuration } = deps;
   let focus: CswapUpdateAction = 'check';
   for (;;) {
-    const update = deps.updateCheck?.getState();
-    const version = cswapVersionText(update?.current, update?.latest, t);
-    const onOff = (on: boolean) => (on ? t('On') : t('Off'));
+    const update = deps.updateCheck.getState();
+    const version = cswapVersionText(update.current, update.latest, t);
     const rules = deps.autoSwitch.service.getState().rules ?? (await deps.autoSwitch.service.reloadRules());
     const items: CswapUpdateItem[] = [
       { label: `$(sync) ${t('Check for a cswap update now')}`, ...(version === undefined ? {} : { description: version }), action: 'check' },
       {
         label: `$(calendar) ${t('Check once a day')}`,
-        description: onOff(configuration.checkCswapUpdates()),
+        description: onOffLabel(configuration.checkCswapUpdates()),
         detail: t('Asks PyPI for the latest claude-swap release; nothing else is sent.'),
         action: 'daily',
       },
       {
         label: `$(cloud-download) ${t('Update automatically')}`,
-        description: onOff(configuration.autoUpdateCswap()),
+        description: onOffLabel(configuration.autoUpdateCswap()),
         detail: t('When a check finds a newer cswap, update it in the background with the uv or pipx that installed it. A version Cswap Manager was not tested with is offered instead.'),
         action: 'automatic',
       },
       {
         label: `$(terminal) ${t("Update hint in cswap's output")}`,
-        description: rules === undefined ? t('rules not loaded') : onOff(rules.updatesCheck !== false),
+        description: rules === undefined ? t('rules not loaded') : onOffLabel(rules.updatesCheck !== false),
         detail: t("cswap's own daily check: in a terminal, cswap prints a line when a newer release exists. A cswap setting."),
         action: 'hint',
       },
@@ -709,13 +719,13 @@ async function openCswapUpdatesPage(deps: QuickSettingsDependencies): Promise<Ou
         await vscode.commands.executeCommand('cswapManager.checkCswapUpdate');
         return 'close';
       case 'daily':
-        await configuration.setCheckCswapUpdates(!configuration.checkCswapUpdates());
+        await writeUserSetting(deps, 'checkCswapUpdates', !configuration.checkCswapUpdates());
         break;
       case 'automatic':
-        await configuration.setAutoUpdateCswap(!configuration.autoUpdateCswap());
+        await writeUserSetting(deps, 'autoUpdateCswap', !configuration.autoUpdateCswap());
         break;
       case 'hint':
-        await deps.autoSwitch.toggleCswapUpdateHint();
+        await deps.autoSwitch.settings.toggleUpdateHint();
         break;
     }
   }
@@ -733,7 +743,7 @@ async function openUsageColoursPage(deps: QuickSettingsDependencies): Promise<Ou
       { label: `$(symbol-color) ${t('Yellow and red thresholds')}`, description: thresholdsLabel(configuration.thresholds(), t), action: 'thresholds' },
       {
         label: `$(paintcan) ${t('Colours in the switch picker')}`,
-        description: configuration.pickerColors() ? t('On') : t('Off'),
+        description: onOffLabel(configuration.pickerColors()),
         detail: t('Accounts near or at their limit get a yellow or red icon in the Switch Account picker, which cannot colour text.'),
         action: 'picker',
       },
@@ -826,23 +836,23 @@ async function editRow(deps: QuickSettingsDependencies, key: ScreenKey): Promise
       );
     }
     case 'autoSwitch':
-      return fromMenu(await deps.autoSwitch.openMenu({ back: true }));
+      return fromMenu(await deps.autoSwitch.openMenu(true));
     case 'autoStrategy':
-      return fromMenu(await deps.autoSwitch.chooseStrategy({ back: true }));
+      return fromMenu(await deps.autoSwitch.chooseStrategy());
     case 'autoModel':
-      return fromMenu(await deps.autoSwitch.chooseModel({ back: true }));
+      return fromMenu(await deps.autoSwitch.chooseModel());
     case 'autoRules':
-      return fromMenu(await deps.autoSwitch.editRules({ back: true }));
+      return fromMenu(await deps.autoSwitch.editRules());
     case 'shareHistory':
-      return fromMenu(await deps.autoSwitch.chooseShareHistory({ back: true }));
+      return fromMenu(await deps.autoSwitch.settings.chooseShareHistory());
     case 'accountDialog':
-      return fromMenu(await deps.autoSwitch.chooseAccountDialog({ back: true }));
+      return fromMenu(await deps.autoSwitch.settings.chooseAccountDialog());
     case 'tokenUsage':
-      return fromMenu(await deps.autoSwitch.chooseTokenUsage({ back: true }));
+      return fromMenu(await deps.autoSwitch.settings.chooseTokenUsage());
     case 'requestLog':
-      return fromMenu(await deps.autoSwitch.chooseRequestLog({ back: true }));
+      return fromMenu(await deps.autoSwitch.settings.chooseRequestLog());
     case 'cswapTerminal':
-      return fromMenu(await deps.autoSwitch.chooseTerminalLook({ back: true }));
+      return fromMenu(await deps.autoSwitch.settings.chooseTerminalLook());
     case 'statusBar':
       return openStatusBarPage(deps);
     case 'notifications':
@@ -872,9 +882,6 @@ async function editRow(deps: QuickSettingsDependencies, key: ScreenKey): Promise
       );
     }
     case 'projectAccount':
-      if (deps.projectAccounts === undefined) {
-        return 'list';
-      }
       await deps.projectAccounts.assign();
       return 'list';
     case 'cswapVersion':

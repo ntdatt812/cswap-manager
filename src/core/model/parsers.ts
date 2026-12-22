@@ -25,7 +25,7 @@ export type ParseFailureReason = 'invalid-json' | 'unexpected-shape';
 
 export type ParseResult<T> =
   | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly reason: ParseFailureReason; readonly message: string };
+  | { readonly ok: false; readonly reason: ParseFailureReason };
 
 class FieldReader {
   readonly warnings: ParseWarning[] = [];
@@ -180,7 +180,8 @@ function readUsage(reader: FieldReader, raw: Record<string, unknown>, path: stri
       windows.push({ key, ...readMetrics(reader, value, windowPath) });
     }
   }
-  return rejected === undefined ? { windows, scoped } : { windows, scoped, rejected };
+  const source = reader.string(raw, 'source', path);
+  return { windows, scoped, ...(rejected === undefined ? {} : { rejected }), ...(source === undefined ? {} : { source }) };
 }
 
 function readPlan(reader: FieldReader, raw: Record<string, unknown>, path: string): PlanInfo {
@@ -238,10 +239,10 @@ function readSchemaVersion(reader: FieldReader, root: Record<string, unknown>): 
 function parseRoot(stdout: string, reader: FieldReader): ParseResult<Record<string, unknown>> {
   const document = parseJsonDocument(stdout);
   if (!document.ok) {
-    return { ok: false, reason: 'invalid-json', message: 'The CLI output is not valid JSON.' };
+    return { ok: false, reason: 'invalid-json' };
   }
   if (!isRecord(document.value)) {
-    return { ok: false, reason: 'unexpected-shape', message: 'The CLI output is not a JSON object.' };
+    return { ok: false, reason: 'unexpected-shape' };
   }
   if (document.leadingNoise) {
     reader.warn('leading-noise', '$');
@@ -258,7 +259,7 @@ export function parseListOutput(stdout: string): ParseResult<ListPayload> {
   }
   const rawAccounts = root.value['accounts'];
   if (!Array.isArray(rawAccounts)) {
-    return { ok: false, reason: 'unexpected-shape', message: 'The list output has no "accounts" array.' };
+    return { ok: false, reason: 'unexpected-shape' };
   }
 
   const schemaVersion = readSchemaVersion(reader, root.value);
@@ -343,7 +344,7 @@ export function parseSwitchOutput(stdout: string): ParseResult<SwitchResult> {
   }
   const switched = reader.boolean(root.value, 'switched', '$');
   if (switched === undefined) {
-    return { ok: false, reason: 'unexpected-shape', message: 'The switch output has no "switched" flag.' };
+    return { ok: false, reason: 'unexpected-shape' };
   }
   const rawWarnings = root.value['warnings'];
   const warnings = Array.isArray(rawWarnings) ? rawWarnings.filter((entry): entry is string => typeof entry === 'string') : [];

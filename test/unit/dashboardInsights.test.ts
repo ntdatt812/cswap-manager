@@ -124,17 +124,32 @@ describe('dashboard suggestions', () => {
     assert.match(insights[0]?.text ?? '', /#3 user3@example.com in 2h 0m/);
   });
 
-  it('reports all good, and logins due within a week', () => {
+  it('reports all good only when no login is due either', () => {
+    const others = { slot: 2, pct: 10, resetInHours: 100 };
+    const ids = (snapshot: ReturnType<typeof snapshotOf>) => buildInsights(snapshot, options).map((insight) => `${insight.id}:${insight.tone}`);
+    const active = { slot: 1, pct: 20, resetInHours: 50 };
+    assert.deepEqual(ids(snapshotOf(1, [active, others])), ['all-good:ok']);
+    assert.deepEqual(ids(snapshotOf(1, [active, { ...others, loginInDays: 2 }])), ['relogin-soon:warning']);
+    assert.deepEqual(ids(snapshotOf(1, [active, { ...others, loginInDays: -2 }])), ['relogin:error']);
+  });
+
+  it('offers to sign in to accounts whose login has expired, apart from logins about to expire', () => {
     const snapshot = snapshotOf(1, [
       { slot: 1, pct: 20, resetInHours: 50 },
       { slot: 2, pct: 10, resetInHours: 100, loginInDays: 2 },
+      { slot: 3, pct: 10, resetInHours: 100, loginInDays: -8 },
+      { slot: 4, loginInDays: -1 },
+      { slot: 5, loginInDays: -1, disabled: true },
     ]);
-    const insights = buildInsights(snapshot, options);
-    assert.deepEqual(
-      insights.map((insight) => `${insight.id}:${insight.tone}`),
-      ['all-good:ok', 'relogin:warning'],
-    );
-    assert.match(insights[1]?.text ?? '', /#2: the stored login expires in 2d 0h/);
+    const [lapsed, soon] = buildInsights(snapshot, options);
+    assert.equal(lapsed?.id, 'relogin');
+    assert.equal(lapsed.tone, 'error');
+    assert.match(lapsed.text, /^#3, #4 cannot be used/, 'not #5, which is held out of rotation');
+    assert.equal(lapsed.actionLabel, 'Sign In Again');
+    assert.equal(lapsed.switchSlot, undefined);
+    assert.equal(soon?.id, 'relogin-soon');
+    assert.match(soon.text, /^#2: the stored login expires in 2d 0h/);
+    assert.equal(soon.actionLabel, undefined);
   });
 });
 

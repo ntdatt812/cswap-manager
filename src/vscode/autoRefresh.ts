@@ -3,6 +3,7 @@ import { RefreshScheduler } from '../core/service/refreshScheduler';
 import type { RefreshService } from '../core/service/refreshService';
 import { COUNTDOWN_TICK_MS } from '../shared/countdown';
 import { CONFIG_SECTION, type ExtensionConfiguration } from './configuration';
+import { Ticker } from './ticker';
 
 export type RefreshConsumer = 'accountsView' | 'statusBar' | 'dashboard';
 
@@ -19,7 +20,8 @@ export class AutoRefreshController implements vscode.Disposable {
   private readonly countdownTicked = new vscode.EventEmitter<void>();
   /** Every second while an automatic refresh is due, so countdowns can tick from one clock. */
   readonly onCountdownTick = this.countdownTicked.event;
-  private ticker: ReturnType<typeof setInterval> | undefined;
+  /** Runs only while a refresh is due. */
+  private readonly ticker = new Ticker(() => this.countdownTicked.fire(), COUNTDOWN_TICK_MS);
   private readonly disposables: vscode.Disposable[] = [];
 
   constructor(
@@ -27,15 +29,16 @@ export class AutoRefreshController implements vscode.Disposable {
     private readonly configuration: ExtensionConfiguration,
   ) {
     this.scheduler = new RefreshScheduler({
-      tick: () => refreshService.refresh({ trigger: 'interval' }),
+      tick: () => refreshService.refresh(),
       lastRefreshAt: () => refreshService.getState().lastAttemptAt,
       onChange: () => {
-        this.updateTicker();
+        this.ticker.setRunning(this.nextRefreshAt() !== undefined);
         this.scheduleChanged.fire();
       },
     });
     this.scheduler.configure(configuration.refreshIntervalMs());
     this.disposables.push(
+      this.ticker,
       this.scheduler,
       this.scheduleChanged,
       this.countdownTicked,
@@ -68,7 +71,6 @@ export class AutoRefreshController implements vscode.Disposable {
   }
 
   dispose(): void {
-    this.stopTicker();
     for (const disposable of this.disposables) {
       disposable.dispose();
     }
@@ -80,23 +82,7 @@ export class AutoRefreshController implements vscode.Disposable {
     // With automatic refresh off, still load once when data is first needed.
     const state = this.refreshService.getState();
     if (active && state.lastAttemptAt === undefined && !state.refreshing) {
-      void this.refreshService.refresh({ trigger: 'activation' });
-    }
-  }
-
-  /** The ticker runs only while a refresh is due. */
-  private updateTicker(): void {
-    if (this.nextRefreshAt() === undefined) {
-      this.stopTicker();
-    } else {
-      this.ticker ??= setInterval(() => this.countdownTicked.fire(), COUNTDOWN_TICK_MS);
-    }
-  }
-
-  private stopTicker(): void {
-    if (this.ticker !== undefined) {
-      clearInterval(this.ticker);
-      this.ticker = undefined;
+      void this.refreshService.refresh();
     }
   }
 }

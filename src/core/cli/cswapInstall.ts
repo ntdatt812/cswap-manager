@@ -1,5 +1,4 @@
-import * as path from 'node:path';
-import { findExecutableIn, localAppDataDirectory, readEnv, searchPathEntries, windowsAppsDirectory, type ResolverEnvironment } from './executableResolver';
+import { findExecutableIn, localAppDataDirectory, readEnv, searchPathEntries, windowsAppsDirectory, pathApi, type ResolverEnvironment } from './executableResolver';
 
 /** uv's own installation guide (also lists its standalone installers, which the extension never runs). */
 export const UV_INSTALL_URL = 'https://docs.astral.sh/uv/getting-started/installation/';
@@ -32,10 +31,6 @@ export interface InstallStep {
  * again once the step has ended and then started with its own arguments. `manual`: nothing to run.
  */
 export type InstallPlan = { readonly kind: 'run'; readonly first: InstallStep; readonly next?: InstallTool } | { readonly kind: 'manual' };
-
-function pathApi(platform: NodeJS.Platform): path.PlatformPath {
-  return platform === 'win32' ? path.win32 : path.posix;
-}
 
 /** The step that starts `program` (an absolute path) with the tool's fixed arguments. */
 export function installStep(tool: InstallTool, program: string): InstallStep {

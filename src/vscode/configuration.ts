@@ -1,8 +1,9 @@
 import * as vscode from 'vscode';
 import type { CliRunSettings } from '../core/cli/cswapCli';
-import { cleanDisplayName, displayNameKey } from '../core/model/displayNames';
+import { cleanDisplayName, displayNameKey, isDisplayNameKey } from '../core/model/displayNames';
 import type { Account } from '../core/model/types';
-import { isBarStyle, isSortOrder, normalizeThresholds, type BarStyle, type SortOrder, type UsageThresholds } from '../core/presentation/format';
+import { isRecord } from '../core/model/json';
+import { isBarStyle, isSortOrder, normalizeThresholds, clamp, type BarStyle, type SortOrder, type UsageThresholds } from '../core/presentation/format';
 import { normalizeUsageAlertPct } from '../core/presentation/notifications';
 import { isLanguageSetting, type LanguageSetting, type NotificationSettings } from '../core/presentation/quickSettings';
 import {
@@ -28,10 +29,6 @@ const DEFAULT_TIMEOUT_SECONDS = 30;
 const DEFAULT_MAX_OUTPUT_KB = 2048;
 const DEFAULT_REFRESH_SECONDS = 120;
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
-
 /**
  * Reads settings. `cliPath` is read from the user (global) scope only: the setting is declared
  * machine-scoped, and ignoring workspace values here is defence in depth against a repository that
@@ -47,18 +44,16 @@ export class ExtensionConfiguration {
     return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
   }
 
-  cliPath(): string {
-    const inspected = this.config.inspect<string>('cliPath');
-    const value = inspected?.globalValue;
-    return typeof value === 'string' ? value.trim() : '';
+  /** An on/off setting read from the user scope only, so a workspace can never change it. */
+  private userFlag(key: UserSettingKey | 'usageHistory', fallback: boolean): boolean {
+    const value = this.config.inspect<boolean>(key)?.globalValue;
+    return typeof value === 'boolean' ? value : fallback;
   }
 
-  /**
-   * Saves the cswap path in the user settings (`undefined` = find it automatically). Workspace
-   * values of this setting are never read, so nothing else can override it.
-   */
-  async setCliPath(path: string | undefined): Promise<void> {
-    await this.config.update('cliPath', path, vscode.ConfigurationTarget.Global);
+  /** The user's own path to cswap; empty when it is found automatically. */
+  cliPath(): string {
+    const value = this.config.inspect<string>('cliPath')?.globalValue;
+    return typeof value === 'string' ? value.trim() : '';
   }
 
   cliRunSettings(): CliRunSettings {
@@ -79,7 +74,7 @@ export class ExtensionConfiguration {
   }
 
   async setSortOrder(order: SortOrder): Promise<void> {
-    await this.config.update('sidebar.sortOrder', order, vscode.ConfigurationTarget.Global);
+    await this.setUserSetting('sidebar.sortOrder', order);
   }
 
   thresholds(): UsageThresholds {
@@ -113,14 +108,19 @@ export class ExtensionConfiguration {
     return isBarStyle(value) ? value : 'blocks';
   }
 
-  /** The countdown to the next automatic refresh at the end of the status bar item (on by default). */
   /** Coloured icons for accounts near or at their limit in the Switch Account picker. */
   pickerColors(): boolean {
     return this.config.get<boolean>('display.pickerColors', true) !== false;
   }
 
+  /** The countdown to the next automatic refresh at the end of the status bar item (on by default). */
   statusBarCountdown(): boolean {
     return this.config.get<boolean>('statusBar.countdown', true) !== false;
+  }
+
+  /** How many accounts can be used now, on the status bar item (on by default). */
+  statusBarUsableAccounts(): boolean {
+    return this.config.get<boolean>('statusBar.usableAccounts', true) !== false;
   }
 
   statusBarColors(): StatusBarColors {
@@ -140,7 +140,7 @@ export class ExtensionConfiguration {
   }
 
   async setAutoSwitchMode(mode: AutoSwitchMode): Promise<void> {
-    await this.config.update('autoSwitch.mode', mode, vscode.ConfigurationTarget.Global);
+    await this.setUserSetting('autoSwitch.mode', mode);
   }
 
   /** `auto` follows VS Code's display language. */
@@ -160,20 +160,16 @@ export class ExtensionConfiguration {
 
   /** User scope only: a workspace must not be able to silence switch confirmations. */
   confirmSwitch(): boolean {
-    return this.config.inspect<boolean>('confirmSwitch')?.globalValue !== false;
+    return this.userFlag('confirmSwitch', true);
   }
 
   async setConfirmSwitch(confirm: boolean): Promise<void> {
-    await this.config.update('confirmSwitch', confirm, vscode.ConfigurationTarget.Global);
+    await this.setUserSetting('confirmSwitch', confirm);
   }
 
   /** A notification when an account's weekly limit resets (user scope only; off by default). */
   notifyOnWeeklyReset(): boolean {
-    return this.config.inspect<boolean>('notifyOnWeeklyReset')?.globalValue === true;
-  }
-
-  async setNotifyOnWeeklyReset(notify: boolean): Promise<void> {
-    await this.config.update('notifyOnWeeklyReset', notify, vscode.ConfigurationTarget.Global);
+    return this.userFlag('notifyOnWeeklyReset', false);
   }
 
   /** Usage % of the active account's limiting window that alerts (user scope only; 0 = off). */
@@ -181,17 +177,9 @@ export class ExtensionConfiguration {
     return normalizeUsageAlertPct(this.config.inspect<number>('notifyAtUsage')?.globalValue);
   }
 
-  async setNotifyAtUsage(pct: number): Promise<void> {
-    await this.setUserSetting('notifyAtUsage', pct);
-  }
-
-  /** A reminder before an account's login expires and once it has (user scope only; on by default). */
+  /** Reminders before an account's login expires, and daily once it needs a new sign-in (user scope only; on by default). */
   notifyLoginExpiry(): boolean {
-    return this.config.inspect<boolean>('notifyLoginExpiry')?.globalValue !== false;
-  }
-
-  async setNotifyLoginExpiry(notify: boolean): Promise<void> {
-    await this.setUserSetting('notifyLoginExpiry', notify);
+    return this.userFlag('notifyLoginExpiry', true);
   }
 
   notificationSettings(): NotificationSettings {
@@ -200,34 +188,26 @@ export class ExtensionConfiguration {
 
   /** Daily check of PyPI for a newer cswap (user scope only). */
   checkCswapUpdates(): boolean {
-    return this.config.inspect<boolean>('checkCswapUpdates')?.globalValue !== false;
-  }
-
-  async setCheckCswapUpdates(check: boolean): Promise<void> {
-    await this.setUserSetting('checkCswapUpdates', check);
+    return this.userFlag('checkCswapUpdates', true);
   }
 
   /** Update cswap in the background when a check finds a newer one (user scope only; on by default). */
   autoUpdateCswap(): boolean {
-    return this.config.inspect<boolean>('autoUpdateCswap')?.globalValue !== false;
-  }
-
-  async setAutoUpdateCswap(update: boolean): Promise<void> {
-    await this.setUserSetting('autoUpdateCswap', update);
+    return this.userFlag('autoUpdateCswap', true);
   }
 
   /** Recording usage readings for the dashboard's "Last 7 days" (user scope only; on by default). */
   usageHistory(): boolean {
-    return this.config.inspect<boolean>('usageHistory')?.globalValue !== false;
+    return this.userFlag('usageHistory', true);
   }
 
   /** Saved display names, keyed by `displayNameKey`; anything malformed is ignored. */
   displayNameMap(): Record<string, string> {
     const value = this.config.get<unknown>('displayNames');
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    if (!isRecord(value)) {
       return {};
     }
-    return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => /^[0-9a-f]{16}$/.test(entry[0]) && typeof entry[1] === 'string'));
+    return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => isDisplayNameKey(entry[0]) && typeof entry[1] === 'string'));
   }
 
   /** Saves (or with an empty name removes) an account's display name in user settings. */
@@ -279,8 +259,12 @@ export class SettingNotLoadedError extends Error {
   }
 }
 
-/** Settings the quick settings menu writes to the user scope. */
+/** Settings the extension writes to the user scope. */
 export const USER_SETTING_KEYS = [
+  'cliPath',
+  'autoSwitch.mode',
+  'confirmSwitch',
+  'notifyOnWeeklyReset',
   'language',
   'statusBar.mode',
   'statusBar.parts',
@@ -288,6 +272,7 @@ export const USER_SETTING_KEYS = [
   'display.pickerColors',
   'statusBar.colors',
   'statusBar.countdown',
+  'statusBar.usableAccounts',
   'statusBar.buttons',
   'display.warningThreshold',
   'display.criticalThreshold',

@@ -31,7 +31,6 @@ export interface Meter {
 
 /** A usage window's recorded readings over the last 7 days (measured values only, nothing projected). */
 export interface Sparkline {
-  readonly id: string;
   readonly label: string;
   /** Readings oldest first: `x` is the time across the last 7 days (0–100), `y` the usage % (0–100). */
   readonly points: ReadonlyArray<{ readonly x: number; readonly y: number }>;
@@ -107,8 +106,6 @@ export interface AccountDetail {
   readonly badges: readonly Badge[];
   readonly sections: readonly DetailSection[];
   readonly canSwitch: boolean;
-  /** Management actions; disabled while another cswap operation runs. */
-  readonly actions: readonly AccountAction[];
 }
 
 export interface UsageCell {
@@ -144,9 +141,12 @@ export interface DashboardRow {
   readonly detail: AccountDetail;
 }
 
-/** A suggestion computed from cswap's data (never a forecast), optionally with a one-click switch. */
+/**
+ * A suggestion computed from cswap's data (never a forecast), optionally with a button: a one-click
+ * switch to `switchSlot`, or for `relogin` signing in to the accounts again.
+ */
 export interface Insight {
-  readonly id: 'switch-now' | 'use-before-reset' | 'all-limited' | 'relogin' | 'all-good';
+  readonly id: 'switch-now' | 'use-before-reset' | 'all-limited' | 'relogin' | 'relogin-soon' | 'all-good';
   readonly tone: Tone;
   readonly title: string;
   readonly text: string;
@@ -177,7 +177,6 @@ export interface CapacityOverview {
 export interface AutoSwitchOverview {
   readonly value: string;
   readonly detail?: string;
-  readonly tone: Tone;
 }
 
 export interface TimelineItem {
@@ -220,7 +219,6 @@ export interface DashboardStrings {
   readonly columnPlan: string;
   readonly columnUsage: string;
   readonly columnReset: string;
-  readonly columnStatus: string;
   readonly sortBy: string;
   readonly noSelection: string;
   readonly noMatches: string;
@@ -338,4 +336,5 @@ export type WebviewToHost =
   | { readonly type: 'openAutoSwitch' }
   | { readonly type: 'showDiagnostics' }
   | { readonly type: 'loadTokens'; readonly hours: number }
+  | { readonly type: 'signInAgain' }
   | { readonly type: 'updateCswap' };

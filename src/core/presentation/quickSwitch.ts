@@ -1,6 +1,9 @@
 import type { SwitchStrategy } from '../cli/cswapCli';
 import type { Account, AccountsSnapshot } from '../model/types';
+import { needsSignIn, canSignInAgain } from '../model/accountPolicy';
+import { activeAccount } from '../model/reconcile';
 import {
+  accountIcon,
   accountLevel,
   accountName,
   hasCustomName,
@@ -13,11 +16,12 @@ import {
   type PresentationOptions,
   type RowColumns,
 } from './accountTree';
-import { canSignInAgain, needsSignIn } from './accountActions';
-import { epochOf, formatPercent, maxUsagePct, padDigits, usageAgeMs, usageBar } from './format';
-import { sanitizeLabel } from './statusBar';
+import { formatPercent, fullestWindow, padDigits, soonestReset, usageAgeMs, usageBar, WEEKLY_WINDOW } from './format';
 import { usageStatusText } from './usageStatus';
-import { withoutPassedResets } from './passedResets';
+import { withoutPassedResets, resetPassed } from './passedResets';
+import { planName } from './limits';
+import { canTakeOver, accountReadiness } from './readiness';
+import { sanitizeLabel } from '../security/redact';
 
 export type QuickSwitchAction =
   | { readonly kind: 'strategy'; readonly strategy: SwitchStrategy }
@@ -55,7 +59,7 @@ export interface QuickSwitchItemModel {
  */
 function usageColumns(account: Account, options: PresentationOptions, columns: RowColumns): string[] {
   const { t } = options;
-  if (account.usageStatus !== undefined && hasUnavailableUsage(account)) {
+  if (hasUnavailableUsage(account)) {
     return [sanitizeLabel(usageStatusText(account.usageStatus, t))];
   }
   const windows = account.usage?.windows ?? [];
@@ -85,7 +89,7 @@ function detailLine(account: Account, active: boolean, snapshot: AccountsSnapsho
   if (hasCustomName(account) && account.email !== undefined) {
     parts.push(account.email);
   }
-  const plan = account.plan?.displayName ?? account.plan?.label;
+  const plan = planName(account);
   if (plan !== undefined) {
     // The subscription status is only worth showing when something is wrong with it.
     parts.push(account.plan?.expired === true ? t('{0} (expired)', plan) : plan);
@@ -100,73 +104,88 @@ function detailLine(account: Account, active: boolean, snapshot: AccountsSnapsho
   return parts.join(' · ');
 }
 
-function accountIcon(account: Account, active: boolean, options: PresentationOptions): string {
-  if (active) {
-    return 'pass-filled';
-  }
-  if (hasUnavailableUsage(account)) {
-    return 'circle-slash';
-  }
-  switch (accountLevel(account, options.thresholds)) {
-    case 'critical':
-      return 'error';
-    case 'warning':
-      return 'warning';
-    default:
-      return 'account';
-  }
-}
-
 export type QuickSwitchGroup = 'current' | 'available' | 'atLimit' | 'signIn' | 'other';
 
 /**
  * Where an account belongs in the picker:
  * - `current`: the active account (context, listed once);
- * - `available`: usage known and below the critical threshold, in rotation;
- * - `atLimit`: at or above the critical threshold — only useful once it resets;
+ * - `available`: it can take over now ({@link canTakeOver}), whatever colour its usage has;
+ * - `atLimit`: a limit is full or the server refuses it — only useful once that resets;
  * - `signIn`: its login has expired or needs a new sign-in — switching to it would stop the running
  *   sessions, so it is offered for signing in again;
- * - `other`: disabled, usage unavailable or unknown.
+ * - `other`: disabled, plan expired, billed per token, usage unavailable or unknown.
  */
-export function quickSwitchGroup(account: Account, active: boolean, options: PresentationOptions): QuickSwitchGroup {
+export function quickSwitchGroup(account: Account, active: boolean, now: number): QuickSwitchGroup {
   if (active) {
     return 'current';
   }
-  if (needsSignIn(account, options.now)) {
+  if (canTakeOver(account, now)) {
+    return 'available';
+  }
+  const { state } = accountReadiness(account, now);
+  if (state === 'signIn') {
     return 'signIn';
   }
-  if (account.disabled === true || hasUnavailableUsage(account) || (account.usage?.windows.length ?? 0) === 0) {
-    return 'other';
+  return state === 'blocked' && account.disabled !== true && account.plan?.expired !== true ? 'atLimit' : 'other';
+}
+
+export type StrategyPick = { readonly kind: 'switch'; readonly slot: number } | { readonly kind: 'stay' } | { readonly kind: 'none' };
+
+/**
+ * Used share of the limit that binds first, as cswap measures it for its strategies
+ * (`oauth.account_headroom`): the plan's own windows, and the per-model limits only as far as
+ * `autoswitch.model` names them (`all`, or names separated by commas). An account the server refuses
+ * is at its limit until the refusal ends. A setup-token reading (`headers`) that lacks a window that
+ * counts is unknown: one low window must not pass for an account with most of its quota left.
+ */
+function usedPct(account: Account, models: string | undefined, now: number): number | undefined {
+  const { usage } = account;
+  if (usage === undefined) {
+    return undefined;
   }
-  return accountLevel(account, options.thresholds) === 'critical' ? 'atLimit' : 'available';
+  if (usage.rejected !== undefined && !resetPassed(usage.rejected.resetsAt, now)) {
+    return 100;
+  }
+  const names = (models ?? '')
+    .toLowerCase()
+    .split(',')
+    .map((name) => name.trim())
+    .filter((name) => name !== '');
+  const reported = usage.scoped.map((scope) => scope.name.toLowerCase());
+  // `all` is never reported as a name, so such a reading cannot be shown complete, as in cswap.
+  if (usage.source === 'headers' && !(usage.windows.some((window) => window.key === WEEKLY_WINDOW) && names.every((name) => reported.includes(name)))) {
+    return undefined;
+  }
+  const counted = usage.scoped.filter((scope) => names.includes('all') || names.includes(scope.name.toLowerCase()));
+  const values = [fullestWindow(account)?.pct, ...counted.map((scope) => scope.pct)].filter((pct): pct is number => pct !== undefined);
+  return values.length === 0 ? undefined : Math.max(...values);
 }
 
 /**
  * The slot a strategy should land on when some accounts need signing in again. cswap's own
  * strategies skip only disabled slots and slots without a stored login, so they could pick an
  * account whose login has expired and stop the running sessions; then the extension picks among the
- * accounts that can serve now (not active, not disabled, signed in, usage known and below the
- * critical threshold): `best` the one with the most quota left, `next-available` the next slot after
- * the active one, round the slots. Like cswap's `best`, the extension stays on an active account
- * that has as much quota left (a tie stays) or whose usage is unknown.
+ * accounts that can take over ({@link canTakeOver}, and no limit `models` names is full): `best` the
+ * one with the most quota left, `next-available` the next slot after the active one, round the
+ * slots. Like cswap's `best`, the extension stays on an active account that has as much quota left (a
+ * tie stays) or whose usage is unknown. The colour thresholds play no part.
  */
-export type StrategyPick = { readonly kind: 'switch'; readonly slot: number } | { readonly kind: 'stay' } | { readonly kind: 'none' };
-
-export function strategyTarget(read: AccountsSnapshot, strategy: SwitchStrategy, options: PresentationOptions): StrategyPick {
-  const snapshot = withoutPassedResets(read, options.now);
+export function strategyTarget(read: AccountsSnapshot, strategy: SwitchStrategy, now: number, models?: string): StrategyPick {
+  const snapshot = withoutPassedResets(read, now);
   const active = snapshot.active.slot;
+  const used = (account: Account) => usedPct(account, models, now);
   const candidates = snapshot.accounts
-    .filter((account) => account.slot !== active && quickSwitchGroup(account, false, options) === 'available')
+    .filter((account) => account.slot !== active && canTakeOver(account, now) && (used(account) ?? 0) < 100)
     .sort((a, b) => a.slot - b.slot);
   if (strategy === 'best') {
-    const best = [...candidates].sort((a, b) => missingLast(maxUsagePct(a)) - missingLast(maxUsagePct(b)) || a.slot - b.slot)[0];
+    const best = [...candidates].sort((a, b) => missingLast(used(a)) - missingLast(used(b)) || a.slot - b.slot)[0];
     if (best === undefined) {
       return { kind: 'none' };
     }
-    const current = snapshot.accounts.find((account) => account.slot === active);
-    if (current !== undefined && current.disabled !== true && !needsSignIn(current, options.now)) {
-      const currentPct = maxUsagePct(current);
-      if (currentPct === undefined || missingLast(maxUsagePct(best)) >= currentPct) {
+    const current = activeAccount(snapshot);
+    if (current !== undefined && current.disabled !== true && !needsSignIn(current, now)) {
+      const currentUsed = used(current);
+      if (currentUsed === undefined || missingLast(used(best)) >= currentUsed) {
         return { kind: 'stay' };
       }
     }
@@ -174,13 +193,6 @@ export function strategyTarget(read: AccountsSnapshot, strategy: SwitchStrategy,
   }
   const next = candidates.find((account) => active === undefined || account.slot > active) ?? candidates[0];
   return next === undefined ? { kind: 'none' } : { kind: 'switch', slot: next.slot };
-}
-
-function soonestFutureReset(account: Account, now: number): number | undefined {
-  const resets = (account.usage?.windows ?? [])
-    .map((window) => epochOf(window.resetsAt))
-    .filter((epoch): epoch is number => epoch !== undefined && epoch > now);
-  return resets.length === 0 ? undefined : Math.min(...resets);
 }
 
 const missingLast = (value: number | undefined): number => value ?? Number.POSITIVE_INFINITY;
@@ -197,11 +209,12 @@ export function buildQuickSwitchItems(read: AccountsSnapshot, options: Presentat
   const snapshot = withoutPassedResets(read, now);
   const groups: Record<QuickSwitchGroup, Account[]> = { current: [], available: [], atLimit: [], signIn: [], other: [] };
   for (const account of snapshot.accounts) {
-    groups[quickSwitchGroup(account, snapshot.active.slot === account.slot, options)].push(account);
+    groups[quickSwitchGroup(account, snapshot.active.slot === account.slot, now)].push(account);
   }
-  groups.available.sort((a, b) => missingLast(maxUsagePct(a)) - missingLast(maxUsagePct(b)) || a.slot - b.slot);
+  const used = (account: Account) => missingLast(fullestWindow(account)?.pct);
+  groups.available.sort((a, b) => used(a) - used(b) || a.slot - b.slot);
   // Soonest usable first: cswap 1.6 says when (all full limits reset), else the next reset.
-  const freesUp = (account: Account) => missingLast(usableAgainAt(account, now) ?? soonestFutureReset(account, now));
+  const freesUp = (account: Account) => missingLast(usableAgainAt(account, now) ?? soonestReset(account, now));
   groups.atLimit.sort((a, b) => freesUp(a) - freesUp(b) || a.slot - b.slot);
   groups.signIn.sort((a, b) => a.slot - b.slot);
   groups.other.sort((a, b) => a.slot - b.slot);
@@ -215,7 +228,7 @@ export function buildQuickSwitchItems(read: AccountsSnapshot, options: Presentat
     return {
       label: [padDigits(String(account.slot), columns.slotDigits), ...usageColumns(account, options, columns), sanitizeLabel(accountName(account, t))].join(' · '),
       ...(detail.length > 0 ? { detail } : {}),
-      iconId: accountIcon(account, active, options),
+      iconId: accountIcon(account, active, level).id,
       ...(level === 'warning' || level === 'critical' ? { tone: level } : {}),
       action: { kind: 'account', slot: account.slot, active },
     };

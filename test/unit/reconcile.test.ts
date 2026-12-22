@@ -37,8 +37,11 @@ describe('needsStatusCheck', () => {
     assert.equal(needsStatusCheck(list(twoAccounts('1', [true, true]))), true);
   });
 
-  it('is false for an empty account list', () => {
-    assert.equal(needsStatusCheck(list('{"schemaVersion":1,"accounts":[]}')), false);
+  it('is true for an empty account list: Claude Code may be logged in to an account to add', () => {
+    const empty = list('{"schemaVersion":1,"accounts":[]}');
+    assert.equal(needsStatusCheck(empty), true);
+    const loggedIn = status('{"schemaVersion":1,"active":{"email":"a@example.com","managed":false}}');
+    assert.equal(buildSnapshot(empty, loggedIn, 1).active.activeUnmanaged, true);
   });
 });
 

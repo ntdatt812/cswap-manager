@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { autoSwitchRuleArgs, ruleUpdate, validateRuleInput } from '../../src/core/cli/autoSwitchRules';
+import { autoSwitchRuleArgs, validateRuleInput } from '../../src/core/cli/autoSwitchRules';
 import {
   CswapCli,
   DESKTOP_MIN_TIMEOUT_MS,
@@ -276,6 +276,7 @@ describe('cswap tokens (1.6)', () => {
         assert.equal(parseWebviewMessage({ type: 'loadTokens', hours }), undefined, String(hours));
       }
       assert.deepEqual(parseWebviewMessage({ type: 'updateCswap', extra: 1 }), { type: 'updateCswap' });
+      assert.deepEqual(parseWebviewMessage({ type: 'signInAgain', slot: 3 }), { type: 'signInAgain' });
     });
   });
 });
@@ -337,9 +338,8 @@ describe('cswap settings added since 1.2', () => {
       assert.deepEqual(validateRuleInput(key, 'true'), { ok: true, value: 'true' }, key);
       assert.equal(validateRuleInput(key, '1; rm -rf ~').ok, false, key);
     }
-    assert.deepEqual(ruleUpdate('claude.disableAccountDialog', 'true'), { key: 'claude.disableAccountDialog', value: true });
-    assert.deepEqual(autoSwitchRuleArgs({ key: 'ui.orgTag', value: 'on' }), ['config', 'set', 'ui.orgTag', 'on']);
-    assert.deepEqual(autoSwitchRuleArgs({ key: 'claude.disableAccountDialog', value: false }), ['config', 'set', 'claude.disableAccountDialog', 'false']);
+    assert.deepEqual(autoSwitchRuleArgs('ui.orgTag', 'on'), ['config', 'set', 'ui.orgTag', 'on']);
+    assert.deepEqual(autoSwitchRuleArgs('claude.disableAccountDialog', 'false'), ['config', 'set', 'claude.disableAccountDialog', 'false']);
   });
 
   it('reads the new settings and which keys the installed cswap has', () => {

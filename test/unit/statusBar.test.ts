@@ -9,10 +9,11 @@ import type { AccountsSnapshot } from '../../src/core/model/types';
 import type { Translate } from '../../src/core/presentation/accountTree';
 import { DEFAULT_THRESHOLDS, FIGURE_SPACE } from '../../src/core/presentation/format';
 import { buildQuickSwitchItems, colouredPickerIcon } from '../../src/core/presentation/quickSwitch';
-import { buildStatusBarModel, sanitizeLabel, statusBarParts, type StatusBarOptions, type StatusBarPart } from '../../src/core/presentation/statusBar';
+import { buildStatusBarModel, DEFAULT_STATUS_BAR_PARTS, statusBarParts, type StatusBarOptions, type StatusBarPart } from '../../src/core/presentation/statusBar';
 import type { AccountsState } from '../../src/core/service/refreshService';
 import { fixture } from '../helpers/fixtures';
 import { PROJECT_ROOT } from '../helpers/l10nKeys';
+import { sanitizeLabel } from '../../src/core/security/redact';
 
 const t: Translate = (message, ...args) => message.replace(/\{(\d+)\}/g, (_, index: string) => String(args[Number(index)]));
 const NOW = Date.parse('2026-11-24T04:00:00Z');
@@ -28,10 +29,10 @@ const options = (overrides: Partial<StatusBarOptions> = {}): StatusBarOptions =>
   thresholds: DEFAULT_THRESHOLDS,
   t,
   formatDateTime: (epoch) => new Date(epoch).toISOString().slice(0, 16),
-  mode: 'slotUsage',
+  parts: DEFAULT_STATUS_BAR_PARTS,
   freshness: { freshness: 'fresh' },
   switching: false,
-  describeError: (error) => error.message,
+  describeError: (error) => error.kind,
   ...overrides,
 });
 
@@ -39,7 +40,7 @@ const ready = (snap = snapshot()): AccountsState => ({ refreshing: false, snapsh
 
 describe('custom status bar parts', () => {
   const custom = (parts: StatusBarPart[], extra: Partial<StatusBarOptions> = {}) =>
-    buildStatusBarModel(ready(), options({ mode: 'custom', parts, ...extra }))?.text;
+    buildStatusBarModel(ready(), options({ parts, ...extra }))?.text;
 
   it('shows exactly the ticked parts, always in the same order', () => {
     assert.equal(custom(['usage', 'slot', 'icon']), '$(account) #2 · 7d 40%');
@@ -55,7 +56,7 @@ describe('custom status bar parts', () => {
   it('hides the item when nothing is ticked, and never shows an empty item', () => {
     assert.equal(custom([]), undefined);
     const unknownActive = snapshot(fixture('list-v1.json').replace('"activeAccountNumber": 2', '"activeAccountNumber": 1'));
-    const unknown = buildStatusBarModel(ready(unknownActive), options({ mode: 'custom', parts: ['slot', 'name'] }));
+    const unknown = buildStatusBarModel(ready(unknownActive), options({ parts: ['slot', 'name'] }));
     assert.equal(unknown?.text, '#?', 'an unknown account is not named twice');
     // The reset has passed, so the only ticked part has nothing to show: fall back to the slot.
     assert.equal(custom(['reset'], { now: Date.parse('2026-11-29T00:00:00Z') }), '#2');
@@ -84,21 +85,21 @@ describe('buildStatusBarModel', () => {
   it('keeps the text before the countdown so it can tick on its own', () => {
     const model = buildStatusBarModel(ready(), options({ nextRefreshAt: NOW + 42_000 }));
     assert.deepEqual(model?.countdown, { prefix: '$(account) #2 · 7d 40% · ', at: NOW + 42_000 });
-    const iconOnly = buildStatusBarModel(ready(), options({ mode: 'custom', parts: ['icon'], nextRefreshAt: NOW + 42_000 }));
+    const iconOnly = buildStatusBarModel(ready(), options({ parts: ['icon'], nextRefreshAt: NOW + 42_000 }));
     assert.equal(iconOnly?.text, '$(account) 0:42');
     assert.equal(iconOnly?.countdown?.prefix, '$(account) ');
   });
 
   it('renders each mode for the active account', () => {
     assert.equal(buildStatusBarModel(ready(), options())?.text, '$(account) #2 · 7d 40%');
-    assert.equal(buildStatusBarModel(ready(), options({ mode: 'slot' }))?.text, '$(account) #2');
-    assert.equal(buildStatusBarModel(ready(), options({ mode: 'nameUsage' }))?.text, '$(account) bob@example.com · 7d 40%');
-    assert.equal(buildStatusBarModel(ready(), options({ mode: 'hidden' })), undefined);
+    assert.equal(buildStatusBarModel(ready(), options({ parts: statusBarParts('slot', []) }))?.text, '$(account) #2');
+    assert.equal(buildStatusBarModel(ready(), options({ parts: statusBarParts('nameUsage', []) }))?.text, '$(account) bob@example.com · 7d 40%');
+    assert.equal(buildStatusBarModel(ready(), options({ parts: statusBarParts('hidden', []) })), undefined);
   });
 
   it('prefers the alias, shortens long names and neutralizes icon syntax', () => {
     const json = fixture('list-v1.json').replace('"email": "bob@example.com"', '"email": "bob@example.com", "alias": "$(alert) a-very-long-alias-for-the-work-account"');
-    const text = buildStatusBarModel(ready(snapshot(json)), options({ mode: 'nameUsage' }))?.text ?? '';
+    const text = buildStatusBarModel(ready(snapshot(json)), options({ parts: statusBarParts('nameUsage', []) }))?.text ?? '';
     assert.equal(text.includes('$(alert)'), false);
     assert.match(text, /…/);
     assert.equal(sanitizeLabel('$(x)'), '$​(x)');
@@ -123,19 +124,19 @@ describe('buildStatusBarModel', () => {
     assert.equal(buildStatusBarModel({ refreshing: true }, options())?.text, '$(sync~spin) Cswap');
     const failed = buildStatusBarModel({ refreshing: false, lastError: cliError('executable-not-found') }, options());
     assert.equal(failed?.text, '$(error) Cswap');
-    assert.match(failed?.tooltip.notes?.[0] ?? '', /not found/);
+    assert.match(failed?.tooltip.notes?.[0] ?? '', /executable-not-found/);
 
     const unknown = snapshot(fixture('list-v1.json').replace('"activeAccountNumber": 2', '"activeAccountNumber": 1'));
     assert.equal(buildStatusBarModel(ready(unknown), options())?.text, '$(account) #?');
     assert.match(buildStatusBarModel(ready(), options({ switching: true }))?.text ?? '', /switching/);
   });
 
-  it('summarizes at most two windows, otherwise the fullest', () => {
+  it("summarizes at most two windows, otherwise the fullest of the plan's own (not the pay-as-you-go spend)", () => {
     const json = fixture('list-v1.json').replace(
       '"sevenDay": {\n          "pct": 40,',
       '"fiveHour": { "pct": 12 }, "spend": { "pct": 88 }, "sevenDay": {\n          "pct": 40,',
     );
-    assert.equal(buildStatusBarModel(ready(snapshot(json)), options())?.text, '$(warning) #2 · Spend 88%');
+    assert.equal(buildStatusBarModel(ready(snapshot(json)), options())?.text, '$(account) #2 · 7d 40%');
   });
 });
 
@@ -182,8 +183,9 @@ describe('buildQuickSwitchItems', () => {
       4,
       3,
       1,
-      '--At limit',
+      // 99% is nearly full, not full: it can still take over (and shows red).
       6,
+      '--At limit',
       2,
       // Switching to a login that cannot work would stop the running sessions: picking it signs in.
       '--Needs signing in again',

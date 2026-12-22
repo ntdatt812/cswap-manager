@@ -5,7 +5,7 @@ import { CswapCli, MUTATION_MIN_TIMEOUT_MS, switchArgs, type CliOutcome, type Sw
 import type { ProcessResult, ProcessRunOptions, ProcessRunner } from '../../src/core/cli/processRunner';
 import { parseErrorEnvelope, parseListOutput, parseStatusOutput, parseSwitchOutput } from '../../src/core/model/parsers';
 import { buildSnapshot } from '../../src/core/model/reconcile';
-import type { SwitchResult } from '../../src/core/model/types';
+import type { Account, AccountsSnapshot, SwitchResult } from '../../src/core/model/types';
 import type { RefreshRequest, RefreshResult } from '../../src/core/service/refreshService';
 import { SwitchService, verifyActive } from '../../src/core/service/switchService';
 import { deferred, fail, fixture, ok } from '../helpers/fixtures';
@@ -177,7 +177,7 @@ describe('SwitchService', () => {
     assert.equal(outcome.kind, 'switched');
     assert.ok(outcome.kind === 'switched');
     assert.equal(outcome.verification.status, 'confirmed');
-    assert.deepEqual(deps.refreshRequests, [{ trigger: 'post-switch', verifyActive: true, requireFresh: true }]);
+    assert.deepEqual(deps.refreshRequests, [{ verifyActive: true, requireFresh: true }]);
   });
 
   it('reports a mismatch when the refreshed state disagrees with the CLI claim', async () => {
@@ -222,5 +222,44 @@ describe('SwitchService', () => {
     assert.equal((await first).kind, 'switched');
     assert.equal(service.isSwitching(), false);
     assert.deepEqual(events, [true, false]);
+  });
+});
+
+describe('SwitchService, confirmed switches', () => {
+  const NOW = 1_000_000_000_000;
+  const account = (slot: number, loginExpiresAt = NOW + 86_400_000): Account => ({ slot, email: `user${slot}@example.com`, loginExpiresAt: new Date(loginExpiresAt).toISOString() });
+  const read = (accounts: Account[], capturedAt = NOW) => buildSnapshot({ accounts, warnings: [], activeAccountNumber: 1 }, undefined, capturedAt);
+  const expired = NOW - 1;
+
+  function service(state: { readonly snapshot?: AccountsSnapshot }, reread: RefreshResult) {
+    const switched: SwitchTarget[] = [];
+    const refreshes: RefreshRequest[] = [];
+    const cli = { switch: (target: SwitchTarget) => (switched.push(target), Promise.resolve(ok<SwitchResult>('switch', { switched: true, to: { slot: 2 }, warnings: [] }))) };
+    const refresher = { getState: () => state, refresh: (request: RefreshRequest) => (refreshes.push(request), Promise.resolve(reread)) };
+    return { switched, refreshes, switches: new SwitchService(cli, refresher, undefined, () => NOW) };
+  }
+
+  it('does not switch when the accounts cannot be read again', async () => {
+    const seen = read([account(1), account(2)], NOW - 60_000);
+    const { switches, switched } = service({ snapshot: seen }, { ok: false, error: cliError('timeout') });
+    for (const target of [{ kind: 'slot', slot: 2 }, { kind: 'strategy', strategy: 'best' }] as const) {
+      assert.deepEqual(await switches.switch(target, seen), { kind: 'rejected', reason: 'not-read', error: cliError('timeout') });
+    }
+    assert.deepEqual(switched, []);
+  });
+
+  it('does not switch to a login that stopped working after the confirmation', async () => {
+    const seen = read([account(1), account(2)], NOW - 60_000);
+    const { switches, switched } = service({ snapshot: seen }, { ok: true, snapshot: read([account(1), account(2, expired)]) });
+    assert.deepEqual(await switches.switch({ kind: 'slot', slot: 2 }, seen), { kind: 'rejected', reason: 'needs-sign-in' });
+    assert.deepEqual(switched, []);
+  });
+
+  it('does not leave a strategy to cswap while any other login cannot work, even on a recent list', async () => {
+    const seen = read([account(1), account(2), account(3, expired)]);
+    const { switches, switched, refreshes } = service({ snapshot: seen }, { ok: true, snapshot: seen });
+    assert.deepEqual(await switches.switch({ kind: 'strategy', strategy: 'next-available' }, seen), { kind: 'rejected', reason: 'needs-sign-in' });
+    assert.deepEqual([switched, refreshes], [[], []], 'a list read a moment ago is not read again');
+    assert.equal((await switches.switch({ kind: 'slot', slot: 2 }, seen)).kind, 'switched', 'another slot is still fine');
   });
 });

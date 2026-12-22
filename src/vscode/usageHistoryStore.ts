@@ -19,6 +19,7 @@ import { confirm } from './confirm';
 import type { Logger } from './logger';
 import { t } from './presentation';
 import { onFocusedSnapshotChange } from './snapshotTransitions';
+import { errorCodeOf } from '../core/cli/processRunner';
 
 /**
  * New readings are written together this long after the first unsaved one (and when the window
@@ -33,15 +34,14 @@ const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_PENDING = 500;
 
 function errorCode(error: unknown): string {
-  const code = (error as { code?: unknown } | undefined)?.code;
-  return typeof code === 'string' ? code : error instanceof Error ? error.name : 'error';
+  return errorCodeOf(error) ?? (error instanceof Error ? error.name : 'error');
 }
 
 /**
  * The usage history behind the dashboard's "Last 7 days" (`cswapManager.usageHistory`): after each
  * refresh the window in front adds one reading per account to a JSON file in the extension's global
- * storage, which every window on this computer shares. The file is read on first use, written a few
- * seconds after new readings (merged with what is on disk, since another window may have written it;
+ * storage, which every window on this computer shares. The file is read on first use, written ten
+ * minutes after the first new reading (merged with what is on disk, since another window may have written it;
  * through a temporary file and a rename, so it is never half-written), and a damaged file is started
  * afresh. It holds account hashes, times and percentages: no email or other account data.
  */
