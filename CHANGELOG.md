@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.19.0 — 2026-12-26
 - **A sign-in that went to the wrong account is now said in VS Code.** cswap says so only in its terminal, so the account looked signed in while it still needed signing in. It happens when the browser is already signed in to claude.ai as another account.
   - Signing in to an account again: when cswap refuses the sign-in, a message says the account is not signed in to yet and how to pick the right one, with **Try again**.
   - Signing in to another account: when that turns out to be an account cswap already has, or nothing was stored, a message says that no account was added and why that happens. If an account needs signing in again, the message has a button for it.
