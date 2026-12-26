@@ -8,13 +8,27 @@ export function showBusy(): void {
   void vscode.window.showInformationMessage(localize('Another cswap operation is in progress. Try again when it finishes.'));
 }
 
+/** More than these in one message would not be read. */
+const MAX_NAMED_SESSIONS = 3;
+
 /**
- * A failed cswap command: its description (optionally framed, e.g. "could not add: …") followed by
- * cswap's own last line, redacted, when there is one.
+ * cswap's own words, to follow the description of a failure: its reason, redacted, and the running
+ * Claude Code sessions that are in the way when it names them (cswap 1.8).
  */
-export function showCliFailure(error: CliError, homeDir: string, frame: (description: string) => string = (description) => description): void {
+export function cliFailureWords(error: CliError, homeDir: string): string {
   const detail = error.detail ? ` (${redactText(error.detail, { homeDir })})` : '';
-  void vscode.window.showErrorMessage(neutralizeLinks(`${frame(describeCliError(error))}${detail}`));
+  if (error.sessions === undefined) {
+    return detail;
+  }
+  const named = error.sessions.slice(0, MAX_NAMED_SESSIONS);
+  const more = error.sessions.length - named.length;
+  const sessions = [...named, ...(more > 0 ? [localize('{0} more', more)] : [])].join('; ');
+  return `${detail} ${localize('Claude Code sessions to close first: {0}', sessions)}`;
+}
+
+/** A failed cswap command: its description (optionally framed, e.g. "could not add: …") and cswap's own words. */
+export function showCliFailure(error: CliError, homeDir: string, frame: (description: string) => string = (description) => description): void {
+  void vscode.window.showErrorMessage(neutralizeLinks(`${frame(describeCliError(error))}${cliFailureWords(error, homeDir)}`));
 }
 
 /** Why something failed, in the error's own words (redacted and capped), or "unknown". */

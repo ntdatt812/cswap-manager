@@ -4,11 +4,11 @@ import { TESTED_SCHEMA_VERSIONS } from '../model/parsers';
 import type { Account, AccountsSnapshot, UsageMetrics, UsageWindow } from '../model/types';
 import { epochOf } from '../model/time';
 import type { AccountsState, FreshnessAssessment } from '../service/refreshService';
-import { alignedDuration, availability, compactDuration, formatPercent, futureResets, NO_WINDOW, padDigits, percentDigits, planLimits, matchesFilter, sortAccounts, usageAgeMs, usageBar, usageLevel, windowLabel, worstLevel, planWindows, type SortOrder, type UsageLevel, type UsageThresholds, type BarStyle } from './format';
+import { alignedDuration, availability, compactDuration, formatPercent, futureResets, NO_WINDOW, padDigits, percentDigits, planLimits, matchesFilter, sortAccounts, usageAgeMs, usageBar, usageLevel, windowLabel, worstLevel, planWindows, quotaUsedUp, type SortOrder, type UsageLevel, type UsageThresholds, type BarStyle } from './format';
 import { countdownText } from '../../shared/countdown';
 import { reportedWindowKeys, planName } from './limits';
 import { resetPassed, withoutPassedResets } from './passedResets';
-import { usageStatusText } from './usageStatus';
+import { hasUnavailableUsage, usageProblem, usageProblemInFull, usageStatusText } from './usageStatus';
 
 /** Localization hook: `{0}`-style placeholders, as in `vscode.l10n.t`. */
 export type Translate = (message: string, ...args: Array<string | number | boolean>) => string;
@@ -131,12 +131,9 @@ export function hasCustomName(account: Account): boolean {
   return account.displayName !== undefined || account.alias !== undefined;
 }
 
-export function hasUnavailableUsage(account: Account): account is Account & { readonly usageStatus: string } {
-  return account.usageStatus !== undefined && account.usageStatus.toLowerCase() !== 'ok';
-}
-
-export function accountLevel(account: Account, thresholds: UsageThresholds): UsageLevel {
-  return worstLevel(planLimits(account).map((entry) => usageLevel(entry.pct, thresholds)));
+/** By its fullest limit; `critical` once its quota is used up, whatever the figures say. */
+export function accountLevel(account: Account, { thresholds, now }: Pick<PresentationOptions, 'thresholds' | 'now'>): UsageLevel {
+  return quotaUsedUp(account, now) !== undefined ? 'critical' : worstLevel(planLimits(account).map((entry) => usageLevel(entry.pct, thresholds)));
 }
 
 function resetText(resetsAt: string | undefined, options: PresentationOptions): string | undefined {
@@ -334,8 +331,9 @@ function accountChildren(account: Account, snapshot: AccountsSnapshot, options: 
     children.push(metricsNode(`${base}:scope:${index}:${scope.name}`, 'scope', scope.name, scope, options, slot, columns));
   });
 
-  if (hasUnavailableUsage(account)) {
-    children.push(detailNode(`${base}:usageStatus`, t('Usage status'), usageStatusText(account.usageStatus, t), { id: 'warning', color: 'charts.yellow' }, slot));
+  const problem = usageProblem(account, now, t);
+  if (problem !== undefined) {
+    children.push(detailNode(`${base}:usageStatus`, t('Usage status'), usageProblemInFull(problem), { id: 'warning', color: problem.tone === 'error' ? 'charts.red' : 'charts.yellow' }, slot));
   } else if (account.usage === undefined) {
     children.push(detailNode(`${base}:usageStatus`, t('Usage'), t('not reported by cswap'), { id: 'question' }, slot));
   }
@@ -376,7 +374,7 @@ export function accountIcon(account: Account, isActive: boolean, level: UsageLev
   if (isActive) {
     return { id: 'pass-filled', color: LEVEL_COLOR[level] ?? 'charts.green' };
   }
-  if (hasUnavailableUsage(account)) {
+  if (hasUnavailableUsage(account) && level !== 'critical') {
     return { id: 'circle-slash' };
   }
   switch (level) {
@@ -429,8 +427,9 @@ function accountDescription(account: Account, options: PresentationOptions): str
   if (planLabel !== undefined) {
     parts.push(planLabel);
   }
-  if (hasUnavailableUsage(account)) {
-    parts.push(usageStatusText(account.usageStatus, t));
+  const problem = usageProblem(account, options.now, t);
+  if (problem !== undefined) {
+    parts.push(problem.text);
   } else if (account.usage === undefined) {
     parts.push(t('usage unknown'));
   }
@@ -457,8 +456,9 @@ function accountTooltip(account: Account, isActive: boolean, snapshot: AccountsS
   if (plan !== undefined) {
     rows.push({ label: t('Plan'), value: account.plan?.tier ? `${plan} (${account.plan.tier})` : plan });
   }
-  if (account.usageStatus !== undefined) {
-    rows.push({ label: t('Usage status'), value: usageStatusText(account.usageStatus, t) });
+  const problem = usageProblem(account, options.now, t);
+  if (problem !== undefined || account.usageStatus !== undefined) {
+    rows.push({ label: t('Usage status'), value: problem === undefined ? usageStatusText(account.usageStatus ?? 'ok', t) : usageProblemInFull(problem) });
   }
   rows.push(...usageRows(account, options));
   const usableAt = usableAgainAt(account, options.now);
@@ -496,7 +496,7 @@ export function buildAccountNode(
 ): NodeModel {
   const { t } = options;
   const isActive = snapshot.active.slot === account.slot;
-  const level = accountLevel(account, options.thresholds);
+  const level = accountLevel(account, options);
   const description = accountDescription(account, options);
   const name = accountName(account, t);
   const slotText = padDigits(String(account.slot), columns.slotDigits);
@@ -519,7 +519,7 @@ export function buildAccountNode(
 }
 
 function visibleAccounts(snapshot: AccountsSnapshot, { sortOrder, filter, now, t }: TreeBuildOptions): Account[] {
-  const statusText = (account: Account) => (account.usageStatus === undefined ? undefined : usageStatusText(account.usageStatus, t));
+  const statusText = (account: Account) => usageProblem(account, now, t)?.text ?? (account.usageStatus === undefined ? undefined : usageStatusText(account.usageStatus, t));
   const filtered = filter ? snapshot.accounts.filter((account) => matchesFilter(account, filter, statusText(account))) : snapshot.accounts;
   return sortAccounts(filtered, sortOrder, now);
 }

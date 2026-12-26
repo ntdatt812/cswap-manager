@@ -20,7 +20,7 @@ Xem mức dùng của mọi tài khoản Claude trong nháy mắt, chuyển tài
 - **Thanh trạng thái**: tài khoản đang dùng kèm đếm ngược tới lần làm mới kế tiếp, chuyển vàng/đỏ khi gần chạm giới hạn: `#1 · 5h 38% · 7d 46% · 0:42`.
 - **Bảng chọn chuyển tài khoản và phím tắt**: `Ctrl+Alt+S` mở danh sách *Tự động chọn*, *Tài khoản đang dùng*, *Còn dùng được* và *Chạm ngưỡng*, mỗi tài khoản có thanh mức dùng theo từng khung và thời gian tới reset; tài khoản sắp chạm hoặc đã chạm ngưỡng có biểu tượng vàng hoặc đỏ (*Cài đặt nhanh › Màu theo mức dùng*). `Ctrl+Alt+Shift+S` chuyển thẳng sang tài khoản kế tiếp còn dùng được.
 - **Bảng điều khiển**: gợi ý kèm nút chuyển một chạm, quota còn lại, bảng tài khoản sắp xếp được, lịch reset 7 ngày tới, chi tiết từng tài khoản và số token theo từng tài khoản (cswap 1.6).
-- **Dùng lại được**: tài khoản đã chạm giới hạn cho biết lúc nào dùng lại được, và có thể xếp tài khoản *dùng được ngay lên trước* (cswap 1.6).
+- **Dùng lại được**: tài khoản đã chạm giới hạn cho biết lúc nào dùng lại được (tài khoản thêm bằng token thì hiện `hết hạn mức` khi máy chủ từ chối), và có thể xếp tài khoản *dùng được ngay lên trước* (cswap 1.6).
 - **Thêm tài khoản**: sau khi `/login` trong Claude Code, hoặc dán setup-token (`claude setup-token`) hay API key; token chỉ được chuyển cho cswap qua đầu vào chuẩn (stdin).
 - **Tự động chuyển** bằng chính `cswap auto` của cswap, có cả **Tự chuyển khi hết hạn mức** bật/tắt bằng một bước.
 - **Tài khoản theo dự án**: gán một thư mục với một tài khoản và mở Claude Code bằng tài khoản đó (`cswap map`, `cswap run`).
@@ -35,7 +35,7 @@ Xem mức dùng của mọi tài khoản Claude trong nháy mắt, chuyển tài
 Trang hướng dẫn **Bắt đầu với Cswap Manager** đi qua các bước trên kèm nút bấm: chạy **Welcome: Open Walkthrough…** từ Command Palette rồi chọn nó.
 
 ## Yêu cầu
-- Đã cài `cswap` và cswap đang quản lý ít nhất một tài khoản (đã kiểm với cswap 1.1 đến 1.7).
+- Đã cài `cswap` và cswap đang quản lý ít nhất một tài khoản (đã kiểm với cswap 1.1 đến 1.8).
 - VS Code 1.90 trở lên.
 - Windows là nền tảng chính; macOS/Linux có lẽ chạy được nhưng chưa được kiểm.
 
@@ -126,17 +126,17 @@ Khi đăng nhập bằng cswap 1.3 (*Đăng nhập tài khoản khác*, *Đăng 
 Với tài khoản mới, có thể điền sẵn email (`--email`); khi đó cswap chỉ lưu tài khoản nếu đăng nhập đúng địa chỉ này.
 
 Các cách thêm tài khoản:
-- **Đăng nhập tài khoản khác…** (cswap 1.3 trở lên; `cswap login`) — Claude Code vẫn ở tài khoản đang dùng. Một terminal hiện đường link đăng nhập: mở nó trong cửa sổ trình duyệt ẩn danh (cửa sổ đã đăng nhập claude.ai sẽ dùng luôn tài khoản đó), đăng nhập tài khoản muốn thêm, rồi dán mã trang hiện ra vào terminal. Chính Claude Code làm bước đăng nhập trong một hồ sơ tạm; cswap lưu tài khoản vào slot trống kế tiếp. Terminal vẫn mở với kết quả của cswap cho tới khi bạn nhấn một phím; tiện ích đọc lại danh sách, báo tài khoản nào vừa được thêm và có nút **Chuyển sang tài khoản này**. Với cswap cũ hơn, dòng này ghi *cần cswap 1.3* và mời cập nhật.
+- **Đăng nhập tài khoản khác…** (cswap 1.3 trở lên; `cswap login`) — Claude Code vẫn ở tài khoản đang dùng. Một terminal hiện đường link đăng nhập: mở nó trong cửa sổ trình duyệt ẩn danh (cửa sổ đã đăng nhập claude.ai sẽ dùng luôn tài khoản đó), đăng nhập tài khoản muốn thêm, rồi dán mã trang hiện ra vào terminal. Chính Claude Code làm bước đăng nhập trong một hồ sơ tạm; cswap lưu tài khoản vào slot trống kế tiếp. Terminal vẫn mở với kết quả của cswap cho tới khi bạn nhấn một phím; tiện ích đọc lại danh sách, báo tài khoản nào vừa được thêm và có nút **Chuyển sang tài khoản này**, hoặc báo không thêm được tài khoản nào, chẳng hạn khi trình duyệt đăng nhập bằng tài khoản cswap đã có. Với cswap cũ hơn, dòng này ghi *cần cswap 1.3* và mời cập nhật.
 - **Đăng nhập tài khoản mới…** (*Đăng nhập bằng /login trong Claude Code…* khi có cswap 1.3) — gõ `/login` trong Claude Code và đăng nhập tài khoản mới, rồi bấm **Đã đăng nhập**. Thật ra không cần bấm: hễ thấy Claude Code ở một tài khoản cswap chưa quản lý, tiện ích tự đề nghị **Thêm vào cswap…**. Sau đó chọn slot trống và xác nhận; việc này chạy `cswap add`.
 - **Dán setup-token hoặc API key…** (`cswap add-token`) — Claude Code giữ nguyên đăng nhập hiện tại. Tạo setup-token bằng `claude setup-token` trong terminal rồi dán vào ô mật khẩu. Token chỉ đi tới cswap qua stdin: không bao giờ là tham số dòng lệnh, không ghi log, không được tiện ích lưu lại.
-- **Đăng nhập lại một tài khoản…** (cswap 1.3) — chọn tài khoản có đăng nhập đã hết hạn hoặc sắp hết hạn; `cswap login N` đăng nhập lại nó trong terminal theo cách trên và kiểm tra đúng là tài khoản đó. Claude Code vẫn ở tài khoản đang dùng. Cũng có trong menu chuột phải của tài khoản (**Đăng nhập lại…**) và trên thông báo hết hạn đăng nhập. API key và tài khoản thêm từ token không có bước đăng nhập. Với cswap cũ hơn, dòng này là **Làm mới đăng nhập đã lưu của slot N**, dùng sau khi đăng nhập lại tài khoản Claude Code đang dùng.
+- **Đăng nhập lại một tài khoản…** (cswap 1.3) — chọn tài khoản có đăng nhập đã hết hạn hoặc sắp hết hạn; `cswap login N` đăng nhập lại nó trong terminal theo cách trên và kiểm tra đúng là tài khoản đó. Nếu trình duyệt đăng nhập bằng tài khoản khác thì không có gì được lưu, và một thông báo cho bạn **Thử lại**. Claude Code vẫn ở tài khoản đang dùng. Cũng có trong menu chuột phải của tài khoản (**Đăng nhập lại…**) và trên thông báo hết hạn đăng nhập. API key và tài khoản thêm từ token không có bước đăng nhập. Với cswap cũ hơn, dòng này là **Làm mới đăng nhập đã lưu của slot N**, dùng sau khi đăng nhập lại tài khoản Claude Code đang dùng.
 
 **Đăng nhập lại** một tài khoản cswap đã có (đăng nhập hết hạn, sắp hết hạn hoặc bị từ chối) không cần làm gì thêm: khi thấy Claude Code ở tài khoản đó với đăng nhập mới, tiện ích chạy `cswap add --slot N` một lần để lưu lại và báo cho bạn. Chỉ các slot trống được đề nghị, nên cswap không bao giờ ghi đè tài khoản khác.
 
 ### Tài khoản theo dự án
 cswap có thể gán một thư mục với một tài khoản (`cswap map`) và mở Claude Code bằng tài khoản đó trong terminal (`cswap run`), không đổi tài khoản dùng ở mọi nơi khác:
 - **Gán cho thư mục dự án…** (menu chuột phải của tài khoản, hoặc *Cài đặt nhanh › Tài khoản của dự án này*).
-- **Mở Claude Code cho dự án này** (menu `…` của khung Tài khoản) và **Mở Claude Code bằng tài khoản này…** (menu chuột phải).
+- **Mở Claude Code cho dự án này** (menu `…` của khung Tài khoản) và **Mở Claude Code bằng tài khoản này…** (menu chuột phải). Nếu đăng nhập của tài khoản đã hết hạn, tiện ích mời đăng nhập lại trước.
 - **Chạy Remote Control bằng tài khoản này…** (menu chuột phải, cswap 1.5 trở lên) chạy Remote Control của Claude Code (`cswap rc N`) trong terminal ở thư mục dự án, để điều khiển phiên đó từ claude.ai hoặc điện thoại.
 - **Mở Claude Desktop bằng tài khoản này** (menu chuột phải, cswap 1.5 trở lên, macOS và Windows, thử nghiệm) chạy `cswap desktop N`: một cửa sổ Claude Desktop riêng cho tài khoản đó, bên cạnh app bình thường. Đăng nhập trong cửa sổ đó một lần, đúng tài khoản ấy; cửa sổ giữ đăng nhập riêng, cswap và tiện ích không đọc nó. Trên Windows cần cài app Claude Desktop theo người dùng (per-user). Mở lại sẽ đưa cửa sổ lên trước.
 
@@ -153,7 +153,7 @@ Terminal chạy thẳng `cswap run` (không qua shell). Thư mục phải đư�
 
 ### Cập nhật cswap
 Mỗi ngày một lần tiện ích hỏi PyPI bản claude-swap mới nhất. Khi có bản mới hơn, nó **tự cập nhật cswap ở chế độ nền**: chạy thẳng uv hoặc pipx đã cài cswap (theo đường dẫn đầy đủ, không qua shell, nên không bao giờ dùng `uv` trong môi trường ảo của dự án) với `tool upgrade claude-swap` / `upgrade claude-swap`, sau khi mọi thao tác chuyển hay đổi tài khoản đã xong và tạm giữ các lệnh cswap của chính nó. Thanh trạng thái hiện *đang cập nhật cswap 1.2.0 → 1.2.1…*; xong thì đọc lại phiên bản cswap, làm mới danh sách tài khoản và báo *Đã cập nhật cswap: 1.2.0 → 1.2.1.* Mỗi lúc chỉ một cửa sổ VS Code cập nhật.
-- Chỉ những bản Cswap Manager đã được kiểm mới được tự cài như vậy: bản vá của nhánh đã kiểm (1.1.x đến 1.7.x) hoặc của nhánh bạn đang dùng. Nhánh mới hơn (ví dụ 1.8.0) thì sẽ hỏi bạn, kèm ghi chú là chưa được kiểm và hai nút **Vẫn cập nhật** / **Bỏ qua bản này**, vì vài lệnh đọc chữ cswap in ra và nhánh mới có thể đổi chữ đó. *Cài đặt nhanh › Nâng cao… › Phiên bản cswap* đánh dấu bản như vậy là *(chưa được kiểm)*.
+- Chỉ những bản Cswap Manager đã được kiểm mới được tự cài như vậy: bản vá của nhánh đã kiểm (1.1.x đến 1.8.x) hoặc của nhánh bạn đang dùng. Nhánh mới hơn (ví dụ 1.9.0) thì sẽ hỏi bạn, kèm ghi chú là chưa được kiểm và hai nút **Vẫn cập nhật** / **Bỏ qua bản này**, vì vài lệnh đọc chữ cswap in ra và nhánh mới có thể đổi chữ đó. *Cài đặt nhanh › Nâng cao… › Phiên bản cswap* đánh dấu bản như vậy là *(chưa được kiểm)*.
 - Nếu thất bại, cảnh báo cho biết mã thoát và dòng lỗi cuối của trình cài (đã ẩn email và thư mục người dùng), kèm **Thử lại** và **Mở trong terminal** (chạy đúng chương trình và tham số đó trong một terminal hiện kết quả và không tự đóng). Trên Windows, một cswap đang chạy (ví dụ terminal `cswap run`) có thể chặn việc cập nhật: hãy đóng nó rồi thử lại.
 - Khi không xác định được trình cài (cả uv lẫn pipx đều có claude-swap) hoặc không tìm thấy nó, bạn nhận được lệnh để tự chạy.
 - Tắt tự cập nhật bằng `cswapManager.autoUpdateCswap` để được hỏi trước (*Cập nhật* / *Bỏ qua bản này*), hoặc tắt việc kiểm tra hằng ngày bằng `cswapManager.checkCswapUpdates`. *Cài đặt nhanh › Nâng cao… › Phiên bản cswap* để kiểm tra ngay và bật/tắt cả hai.
@@ -220,7 +220,7 @@ Danh sách đầy đủ ở [README tiếng Anh](README.md#settings) và trong t
 | Dữ liệu "Cũ" / biểu tượng đồng hồ | Lần làm mới gần nhất lỗi hoặc dữ liệu đã cũ. Rê chuột để xem lý do rồi **Làm mới**. Dữ liệu cũ vẫn hiện nhưng có đánh dấu. |
 | list và status báo hai tài khoản đang dùng khác nhau | Chạy `cswap status` trong terminal. Tiện ích hiện tài khoản đang dùng là chưa rõ thay vì đoán. |
 | Claude Code đang ở tài khoản cswap chưa quản lý | Thêm bằng **＋ Thêm tài khoản…** hoặc `cswap add`. |
-| "Cần đăng nhập lại" / mức dùng `relogin_required` | Đăng nhập đã lưu của tài khoản đã hết hạn. Bấm `cần đăng nhập` trên thanh trạng thái hoặc **Đăng nhập lại** ở tài khoản đó (cswap 1.3 trở lên), hoặc đăng nhập bằng `/login` trong Claude Code. |
+| "Cần đăng nhập lại" / mức dùng `relogin_required` | Đăng nhập đã lưu của tài khoản đã hết hạn. Bấm `cần đăng nhập` trên thanh trạng thái hoặc **Đăng nhập lại** ở tài khoản đó (cswap 1.3 trở lên), hoặc đăng nhập bằng `/login` trong Claude Code. Đăng nhập rồi mà vẫn báo? Nhiều khả năng trình duyệt đang ở một tài khoản claude.ai khác: chọn *Tự mở link đăng nhập* rồi mở link trong cửa sổ ẩn danh. |
 | Không xác nhận được việc chuyển hay thay đổi | cswap đã chạy nhưng trạng thái đọc lại không như mong đợi. Làm mới và kiểm tra bằng `cswap list`. |
 | Lỗi khác | Chạy **Cswap: Xem chẩn đoán** và chép báo cáo; báo cáo an toàn để chia sẻ. |
 

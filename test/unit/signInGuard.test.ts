@@ -56,7 +56,7 @@ describe('accounts that need signing in again', () => {
     const token = account(2, 10, { email: 'setup-token-2@token.local', usageStatus: 'relogin_required' });
     const snapshot = buildSnapshot({ accounts: [account(1, 40), token], warnings: [], activeAccountNumber: 1 }, undefined, NOW);
     const row = buildQuickSwitchItems(snapshot, options).find((item) => item.action?.kind === 'signIn');
-    assert.match(row?.detail ?? '', /has no sign-in: add a new token instead/);
+    assert.match(row?.detail ?? '', /has no sign-in: remove it, then add the new token/);
     const normal = buildQuickSwitchItems(buildSnapshot({ accounts: [account(1, 40), expired(2)], warnings: [], activeAccountNumber: 1 }, undefined, NOW), options);
     assert.match(normal.find((item) => item.action?.kind === 'signIn')?.detail ?? '', /^Pick to sign in to it again/);
   });
@@ -71,11 +71,11 @@ describe('strategy targets while some accounts need signing in again', () => {
   });
 
   it('most headroom stays, as cswap does, when the active account has as much left or its usage is unknown', () => {
-    assert.deepEqual(strategyTarget(snapshot(4), 'best', NOW), { kind: 'stay' }, 'slot 4 is the least used');
+    assert.deepEqual(strategyTarget(snapshot(4), 'best', NOW), { kind: 'stay', reason: 'already-best' }, 'slot 4 is the least used');
     const tie = buildSnapshot({ accounts: [account(1, 20), expired(2), account(3, 20)], warnings: [], activeAccountNumber: 1 }, undefined, NOW);
-    assert.deepEqual(strategyTarget(tie, 'best', NOW), { kind: 'stay' });
+    assert.deepEqual(strategyTarget(tie, 'best', NOW), { kind: 'stay', reason: 'already-best' });
     const unknown = buildSnapshot({ accounts: [account(1, 0, { usage: { windows: [], scoped: [] } }), expired(2), account(3, 20)], warnings: [], activeAccountNumber: 1 }, undefined, NOW);
-    assert.deepEqual(strategyTarget(unknown, 'best', NOW), { kind: 'stay' });
+    assert.deepEqual(strategyTarget(unknown, 'best', NOW), { kind: 'stay', reason: 'usage-unavailable' });
   });
 
   it('next available: the next usable slot after the active one, round the slots', () => {
@@ -119,7 +119,7 @@ describe('strategy targets while some accounts need signing in again', () => {
       );
     assert.deepEqual(strategyTarget(refused('2026-12-16T15:00:00Z'), 'best', NOW), { kind: 'switch', slot: 3 });
     assert.deepEqual(strategyTarget(refused(undefined, []), 'best', NOW), { kind: 'switch', slot: 3 }, 'no windows and no end given');
-    assert.deepEqual(strategyTarget(refused('2026-12-16T11:00:00Z'), 'best', NOW), { kind: 'stay' }, 'it ended an hour ago');
+    assert.deepEqual(strategyTarget(refused('2026-12-16T11:00:00Z'), 'best', NOW), { kind: 'stay', reason: 'already-best' }, 'it ended an hour ago');
   });
 
   it('takes a setup-token reading without a window that counts for unknown, as cswap does', () => {
@@ -131,19 +131,24 @@ describe('strategy targets while some accounts need signing in again', () => {
       );
     const weekly = { key: 'sevenDay', pct: 90 };
     assert.deepEqual(strategyTarget(probed([weekly]), 'best', NOW), { kind: 'switch', slot: 3 });
-    assert.deepEqual(strategyTarget(probed([{ key: 'fiveHour', pct: 90 }]), 'best', NOW), { kind: 'stay' }, 'no weekly window');
-    assert.deepEqual(strategyTarget(probed([weekly]), 'best', NOW, 'Fable'), { kind: 'stay' }, 'no Fable window');
+    assert.deepEqual(strategyTarget(probed([{ key: 'fiveHour', pct: 90 }]), 'best', NOW), { kind: 'stay', reason: 'usage-unavailable' }, 'no weekly window');
+    assert.deepEqual(strategyTarget(probed([weekly]), 'best', NOW, 'Fable'), { kind: 'stay', reason: 'usage-unavailable' }, 'no Fable window');
     assert.deepEqual(strategyTarget(probed([weekly], [{ name: 'Fable', pct: 5 }]), 'best', NOW, 'Fable'), { kind: 'switch', slot: 3 });
   });
 
-  it('never lands on an account billed per token, on an expired plan or one whose usage is unknown', () => {
+  it('never lands on an account billed per token or on an expired plan, and on one whose usage is unknown only when no other can take over', () => {
     const others = [
       account(3, 0, { usageStatus: 'api_key' }),
       account(4, 0, { plan: { label: 'Pro', expired: true } }),
       account(5, 0, { usageStatus: 'unavailable' }),
     ];
     const read = buildSnapshot({ accounts: [account(1, 90), expired(2), ...others], warnings: [], activeAccountNumber: 1 }, undefined, NOW);
-    assert.deepEqual(strategyTarget(read, 'next-available', NOW), { kind: 'none' });
+    assert.deepEqual(strategyTarget(read, 'next-available', NOW), { kind: 'switch', slot: 5 });
+    assert.deepEqual(strategyTarget(read, 'best', NOW), { kind: 'none' }, 'unknown is not known to be better');
+    const known = buildSnapshot({ accounts: [account(1, 90), expired(2), ...others, account(6, 50)], warnings: [], activeAccountNumber: 1 }, undefined, NOW);
+    assert.deepEqual(strategyTarget(known, 'next-available', NOW), { kind: 'switch', slot: 6 });
+    const spent = buildSnapshot({ accounts: [account(1, 90), expired(2), ...others.slice(0, 2), account(5, 0, { usageStatus: 'unavailable', disabled: true })], warnings: [], activeAccountNumber: 1 }, undefined, NOW);
+    assert.deepEqual(strategyTarget(spent, 'next-available', NOW), { kind: 'none' });
     assert.deepEqual(others.map((other) => quickSwitchGroup(other, false, NOW)), ['other', 'other', 'other']);
   });
 

@@ -5,15 +5,15 @@ import { accountsNeedingSignIn, canSignInAgain, needsSignIn } from '../core/mode
 import { accountAt } from '../core/model/reconcile';
 import { accountName, slotLabel } from '../core/presentation/accountTree';
 import { sessionsAfterSwitchText } from '../core/presentation/quickSettings';
-import { buildQuickSwitchItems, colouredPickerIcon, strategyTarget, type QuickSwitchAction, type QuickSwitchItemModel } from '../core/presentation/quickSwitch';
-import { neutralizeLinks, redactText, sanitizeLabel } from '../core/security/redact';
+import { buildQuickSwitchItems, colouredPickerIcon, picksStrategyTarget, strategyTarget, type QuickSwitchAction, type QuickSwitchItemModel } from '../core/presentation/quickSwitch';
+import { neutralizeLinks, sanitizeLabel } from '../core/security/redact';
 import type { AutoSwitchService } from '../core/service/autoSwitchService';
 import { canTrustConfirmed, sameAccountsAt } from '../core/service/managementService';
 import { assessFreshness, type RefreshResult, type RefreshService } from '../core/service/refreshService';
 import type { SwitchOutcome, SwitchService } from '../core/service/switchService';
 import type { ExtensionConfiguration } from './configuration';
 import { confirm } from './confirm';
-import { describeCliError, describeNoSwitchReason, showBusy } from './messages';
+import { cliFailureWords, describeCliError, describeNoSwitchReason, showBusy } from './messages';
 import { presentationOptions, t } from './presentation';
 import { pickOne } from './quickPick';
 import { showSaveFailed } from './settingErrors';
@@ -133,8 +133,8 @@ function report(deps: SwitchFlowDependencies, outcome: SwitchOutcome): void {
       info(`${describeNoSwitchReason(outcome.result.reason)} ${verificationNote(outcome)}`);
       return;
     case 'failed': {
-      const detail = outcome.error.detail ? ` (${redactText(outcome.error.detail, { homeDir: deps.homeDir })})` : '';
-      void vscode.window.showErrorMessage(neutralizeLinks(`${t('Cswap switch failed: {0}', describeCliError(outcome.error))}${detail} ${verificationNote(outcome)}`));
+      const words = cliFailureWords(outcome.error, deps.homeDir);
+      void vscode.window.showErrorMessage(neutralizeLinks(`${t('Cswap switch failed: {0}', describeCliError(outcome.error))}${words} ${verificationNote(outcome)}`));
       return;
     }
   }
@@ -224,21 +224,20 @@ async function accountsToDecideOn(deps: SwitchFlowDependencies, requested: Switc
 /**
  * The target to hand cswap, or undefined (after saying why) when switching would hand Claude Code a
  * login that cannot work: cswap switches anyway, and the running sessions take the new login at once
- * and stop. cswap's strategies do not skip such accounts either, so while there are any the
- * extension picks the strategy's slot itself (`strategyTarget`).
+ * and stop. cswap's strategies do not skip such accounts either, nor every one whose quota is used up,
+ * so while there are any the extension picks the strategy's slot itself (`strategyTarget`).
  */
 async function signedInTarget(requested: SwitchTarget, snapshot: AccountsSnapshot, deps: SwitchFlowDependencies): Promise<SwitchTarget | undefined> {
   const now = Date.now();
-  const unusable = accountsNeedingSignIn(snapshot, now);
   if (requested.kind === 'slot') {
-    const account = unusable.find((candidate) => candidate.slot === requested.slot);
+    const account = accountsNeedingSignIn(snapshot, now).find((candidate) => candidate.slot === requested.slot);
     if (account !== undefined) {
       void offerSignIn(account);
       return undefined;
     }
     return requested;
   }
-  if (unusable.length === 0) {
+  if (!picksStrategyTarget(snapshot, now)) {
     return requested;
   }
   const rules = await deps.autoSwitch.knownRules();
@@ -247,10 +246,10 @@ async function signedInTarget(requested: SwitchTarget, snapshot: AccountsSnapsho
     case 'switch':
       return { kind: 'slot', slot: pick.slot };
     case 'stay':
-      void vscode.window.showInformationMessage(describeNoSwitchReason('already-best'));
+      void vscode.window.showInformationMessage(describeNoSwitchReason(pick.reason));
       return undefined;
     case 'none':
-      void vscode.window.showInformationMessage(t('No other account can take over now: the others are at their limit, disabled or need signing in again.'));
+      void vscode.window.showInformationMessage(t('No other account can take over now: the others are at their limit, disabled, need signing in again or their usage is not known.'));
       return undefined;
   }
 }
@@ -260,10 +259,15 @@ async function offerSignIn(account: Account): Promise<void> {
   const again = t('Sign In Again');
   const choice = await vscode.window.showWarningMessage(
     neutralizeLinks(
-      t(
-        '{0} needs signing in again: its login has expired or is no longer valid. Claude Code was not switched to it, so the sessions that are running keep working.',
-        sanitizeLabel(slotLabel(account, t)),
-      ),
+      canSignInAgain(account)
+        ? t(
+            '{0} needs signing in again: its login has expired or is no longer valid. Claude Code was not switched to it, so the sessions that are running keep working.',
+            sanitizeLabel(slotLabel(account, t)),
+          )
+        : t(
+            'The token of {0} has expired, was revoked or is missing. Claude Code was not switched to it, so the sessions that are running keep working. To use the account again, remove it, then add the new token.',
+            sanitizeLabel(slotLabel(account, t)),
+          ),
     ),
     ...(canSignInAgain(account) ? [again] : []),
   );

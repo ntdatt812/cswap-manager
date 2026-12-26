@@ -1,4 +1,5 @@
 import type { Account, AccountUsage, UsageMetrics, UsageWindow } from '../model/types';
+import { tokenRefused } from '../model/accountPolicy';
 import { epochOf } from '../model/time';
 import type { Translate } from './accountTree';
 
@@ -267,6 +268,34 @@ function limitWindows(usage: AccountUsage | undefined, now: number): readonly Us
 }
 
 /**
+ * The account's quota is used up although no current figure need say so: the server refused it, or
+ * cswap has not read it again and the last reading had a limit full, or a refusal, that still runs.
+ * After a refusal cswap waits up to 75 minutes before asking again, but gives a reading as current for
+ * 60 at most, so such an account reads as `unavailable` in between. `until` is when it can be used
+ * again; undefined when no end is known. A token the server refuses is a matter of its own.
+ */
+export function quotaUsedUp(account: Account, now: number): { readonly until?: number } | undefined {
+  if ((account.usageStatus !== undefined && !['ok', 'unavailable'].includes(account.usageStatus.toLowerCase())) || tokenRefused(account)) {
+    return undefined;
+  }
+  const reading = account.usage ?? account.lastGoodUsage;
+  const current = account.usage !== undefined;
+  const refusal = reading?.rejected;
+  const refusedUntil = epochOf(refusal?.resetsAt);
+  // Without an end, only a current reading can say that a refusal still runs.
+  const refused = refusal !== undefined && (refusedUntil === undefined ? current : refusedUntil > now);
+  if (refused && refusedUntil === undefined) {
+    return {};
+  }
+  const full = futureResets(limitWindows(reading, now).filter((window) => window.pct !== undefined && window.pct >= 100), now);
+  // A current reading shows a full limit by its figure.
+  if (!refused && (current || full.length === 0)) {
+    return undefined;
+  }
+  return { until: Math.max(...full, ...(refused && refusedUntil !== undefined ? [refusedUntil] : [])) };
+}
+
+/**
  * Whether an account can serve requests, as `cswap list --usable-first` (1.6) judges it: `blocked`
  * while a limit is full or the server refuses the account, until `until` (undefined when no end is
  * known), `unknown` without a usage reading. cswap 1.6 reports the moment itself (`usableAt`); for
@@ -283,10 +312,10 @@ export function availability(account: Account, now: number): Availability {
   const windows = limitWindows(account.usage, now);
   // A reset that has passed belongs to a window, or a refusal, that ended: it blocks nothing.
   const running = (epoch: number | undefined) => epoch === undefined || epoch > now;
-  const refusal = account.usage?.rejected;
+  const usedUp = quotaUsedUp(account, now);
   const ends = [
     ...windows.filter((window) => window.pct !== undefined && window.pct >= 100).map((window) => epochOf(window.resetsAt)),
-    ...(refusal === undefined ? [] : [epochOf(refusal.resetsAt)]),
+    ...(usedUp === undefined ? [] : [usedUp.until]),
   ].filter(running);
   if (ends.length > 0 && usableAt === undefined) {
     return ends.includes(undefined) ? { state: 'blocked' } : { state: 'blocked', until: Math.max(...(ends as number[])) };

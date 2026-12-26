@@ -88,6 +88,11 @@ export function describeAutoReason(reason: string | undefined): string {
       return t('there is no active account');
     case 'active-idle':
       return t('the active account is idle');
+    // cswap 1.8, see `noSwitchReason`.
+    case 'active-offline':
+      return t('cswap cannot reach the network; it goes on when the connection is back');
+    case 'live-session':
+      return t('the account to move to is in use by a "cswap run" session');
     case 'active-api-key':
       return t('the active account is an API key');
     case 'already-active':

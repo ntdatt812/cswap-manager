@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+- **A sign-in that went to the wrong account is now said in VS Code.** cswap says so only in its terminal, so the account looked signed in while it still needed signing in. It happens when the browser is already signed in to claude.ai as another account.
+  - Signing in to an account again: when cswap refuses the sign-in, a message says the account is not signed in to yet and how to pick the right one, with **Try again**.
+  - Signing in to another account: when that turns out to be an account cswap already has, or nothing was stored, a message says that no account was added and why that happens. If an account needs signing in again, the message has a button for it.
+  - The log notes how each sign-in ended (slot and outcome only).
+  - The terminal opens at most 3 seconds after you pick how to sign in, even when the accounts are slow to read.
+- **An account whose quota is used up says so**, with when it can be used again. Accounts added by token showed *usage unavailable* or *usage unknown* instead.
+  - cswap reads the usage of such an account with a 1-token request. When the quota is used up that request is refused, and cswap waits up to 75 minutes before it asks again, but drops the last reading after 60. The extension now goes by that last reading until the refusal ends.
+  - `quota used up` shows in the sidebar, the switch picker (under *At limit*), the status bar and the dashboard, and the account counts as at its limit everywhere.
+  - *Next available* and *Most headroom* pass over such an account. Left to cswap, *Next available* could switch to it.
+  - The usage notification also comes when the active account's quota is used up although its figures do not say so.
+  - A token that has expired or was revoked says `token expired or revoked`, and what to do: remove the account, then add the new token. Claude Code is not switched to such an account. For an account that is not in use this can take up to an hour to show, because cswap goes by its last reading until then.
+  - When usage cannot be read for another reason, the reason is given in words (no connection, too many requests…) instead of a code such as `http-429`.
+- **Tested with cswap 1.8**, so cswap is updated to it automatically.
+  - An account that a `cswap run` session is using cannot be removed, moved or (sometimes) switched to. The message now also names that session: its title, folder and start time.
+  - *Open Claude Code as This Account…*, *Open Claude Code for This Project* and *Start Remote Control as This Account…* offer **Sign In Again** first when the account's login has expired. cswap 1.8 does not start a session from a login the server refuses.
+  - Auto-switch says when cswap cannot reach the network, and when the account it would move to is in use by a `cswap run` session.
+
 ## 0.18.1 — 2026-12-22
 - **Everything on the status bar can be ticked on or off in one list**: *Quick Settings › Status bar › Pick what to show…* now also has how many accounts can be used now (`1/5 usable`), the countdown to the next refresh, and the accounts that need signing in again (`2 need sign-in`). The first two had a switch of their own next to the list.
 - The `2 need sign-in` item has its own setting, `cswapManager.statusBar.needSignIn`. Before, it could only be hidden by turning off the login-expiry notification, and turning off that notification now leaves it on the status bar. It can also be shown without the active account.

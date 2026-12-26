@@ -76,7 +76,7 @@ describe('diagnostics', () => {
 });
 
 describe('compatibility', () => {
-  it('treats the verified 1.1 to 1.7 lines as tested and others as untested', () => {
+  it('treats the verified 1.1 to 1.8 lines as tested and others as untested', () => {
     assert.equal(assessCompatibility(parseCliVersion('cswap 1.1.0')).level, 'tested');
     assert.equal(assessCompatibility(parseCliVersion('cswap 1.2.0')).level, 'tested');
     assert.equal(assessCompatibility(parseCliVersion('cswap 1.2.7')).level, 'tested');
@@ -85,7 +85,8 @@ describe('compatibility', () => {
     assert.equal(assessCompatibility(parseCliVersion('cswap 1.5.0')).level, 'tested');
     assert.equal(assessCompatibility(parseCliVersion('cswap 1.6.0')).level, 'tested');
     assert.equal(assessCompatibility(parseCliVersion('cswap 1.7.0')).level, 'tested');
-    assert.equal(assessCompatibility(parseCliVersion('cswap 1.8.0')).level, 'untested');
+    assert.equal(assessCompatibility(parseCliVersion('cswap 1.8.0')).level, 'tested');
+    assert.equal(assessCompatibility(parseCliVersion('cswap 1.9.0')).level, 'untested');
     assert.equal(assessCompatibility(parseCliVersion('cswap 2.0.0')).level, 'untested');
     assert.equal(assessCompatibility(undefined).level, 'unknown');
   });

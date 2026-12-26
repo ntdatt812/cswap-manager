@@ -129,7 +129,7 @@ describe('cswap update decision', () => {
   });
 
   it('only offers a release line the extension was not tested with, also when automatic', () => {
-    for (const latest of ['1.8.0', '2.0.0']) {
+    for (const latest of ['1.9.0', '2.0.0']) {
       const untested = { ...base, latest: version(latest) };
       assert.equal(decideUpdate(untested), 'offer', latest);
       assert.equal(decideUpdate({ ...untested, skipped: latest }), 'none', `${latest} skipped`);
@@ -138,8 +138,8 @@ describe('cswap update decision', () => {
   });
 
   it('updates a patch of the line already in use, tested or not', () => {
-    assert.equal(decideUpdate({ ...base, current: version('1.8.0'), latest: version('1.8.1') }), 'upgrade');
-    assert.equal(decideUpdate({ ...base, current: version('1.8.0'), latest: version('1.9.0') }), 'offer');
+    assert.equal(decideUpdate({ ...base, current: version('1.9.0'), latest: version('1.9.1') }), 'upgrade');
+    assert.equal(decideUpdate({ ...base, current: version('1.9.0'), latest: version('1.10.0') }), 'offer');
   });
 
   it('names release lines and knows which moves are tested', () => {
@@ -150,7 +150,8 @@ describe('cswap update decision', () => {
     assert.equal(upgradeTested(version('1.3.0'), version('1.4.0')), true, '1.4 was verified');
     assert.equal(upgradeTested(version('1.4.0'), version('1.5.0')), true, '1.5 was verified');
     assert.equal(upgradeTested(version('1.5.0'), version('1.7.0')), true, '1.6 and 1.7 were verified');
-    assert.equal(upgradeTested(version('1.7.0'), version('1.8.0')), false);
+    assert.equal(upgradeTested(version('1.7.0'), version('1.8.0')), true, '1.8 was verified');
+    assert.equal(upgradeTested(version('1.8.0'), version('1.9.0')), false);
     assert.equal(upgradeTested(version('1.2.0'), version('2.0.0')), false);
   });
 

@@ -7,7 +7,6 @@ import {
   accountLevel,
   accountName,
   hasCustomName,
-  hasUnavailableUsage,
   relativeAge,
   rowColumns,
   usableAgainAt,
@@ -16,9 +15,9 @@ import {
   type PresentationOptions,
   type RowColumns,
 } from './accountTree';
-import { formatPercent, fullestWindow, padDigits, soonestReset, usageAgeMs, usageBar, WEEKLY_WINDOW } from './format';
-import { usageStatusText } from './usageStatus';
-import { withoutPassedResets, resetPassed } from './passedResets';
+import { formatPercent, fullestWindow, padDigits, quotaUsedUp, soonestReset, usageAgeMs, usageBar, WEEKLY_WINDOW } from './format';
+import { hasUnavailableUsage, usageProblem } from './usageStatus';
+import { withoutPassedResets } from './passedResets';
 import { planName } from './limits';
 import { canTakeOver, accountReadiness } from './readiness';
 import { sanitizeLabel } from '../security/redact';
@@ -59,18 +58,17 @@ export interface QuickSwitchItemModel {
  */
 function usageColumns(account: Account, options: PresentationOptions, columns: RowColumns): string[] {
   const { t } = options;
-  if (hasUnavailableUsage(account)) {
-    return [sanitizeLabel(usageStatusText(account.usageStatus, t))];
-  }
-  const windows = account.usage?.windows ?? [];
+  const problem = usageProblem(account, options.now, t);
+  const windows = hasUnavailableUsage(account) ? [] : (account.usage?.windows ?? []);
   if (windows.length === 0) {
-    return [t('usage unknown')];
+    return [problem === undefined ? t('usage unknown') : sanitizeLabel(problem.text)];
   }
   const width = Math.max(windows.length, columns.windowKeys.length) === 1 ? 10 : 6;
-  return usageColumnsText(account, options, columns, {
+  const shown = usageColumnsText(account, options, columns, {
     label: sanitizeLabel,
     bar: (window) => usageBar(window.pct ?? 0, width, options.barStyle, { icons: true }),
   });
+  return problem === undefined ? shown : [...shown, sanitizeLabel(problem.text)];
 }
 
 function detailLine(account: Account, active: boolean, snapshot: AccountsSnapshot, options: PresentationOptions): string {
@@ -129,7 +127,11 @@ export function quickSwitchGroup(account: Account, active: boolean, now: number)
   return state === 'blocked' && account.disabled !== true && account.plan?.expired !== true ? 'atLimit' : 'other';
 }
 
-export type StrategyPick = { readonly kind: 'switch'; readonly slot: number } | { readonly kind: 'stay' } | { readonly kind: 'none' };
+export type StrategyPick =
+  | { readonly kind: 'switch'; readonly slot: number }
+  /** With cswap's own reason for staying. */
+  | { readonly kind: 'stay'; readonly reason: 'already-best' | 'usage-unavailable' }
+  | { readonly kind: 'none' };
 
 /**
  * Used share of the limit that binds first, as cswap measures it for its strategies
@@ -140,11 +142,11 @@ export type StrategyPick = { readonly kind: 'switch'; readonly slot: number } | 
  */
 function usedPct(account: Account, models: string | undefined, now: number): number | undefined {
   const { usage } = account;
+  if (quotaUsedUp(account, now) !== undefined) {
+    return 100;
+  }
   if (usage === undefined) {
     return undefined;
-  }
-  if (usage.rejected !== undefined && !resetPassed(usage.rejected.resetsAt, now)) {
-    return 100;
   }
   const names = (models ?? '')
     .toLowerCase()
@@ -162,12 +164,24 @@ function usedPct(account: Account, models: string | undefined, now: number): num
 }
 
 /**
- * The slot a strategy should land on when some accounts need signing in again. cswap's own
- * strategies skip only disabled slots and slots without a stored login, so they could pick an
- * account whose login has expired and stop the running sessions; then the extension picks among the
+ * Whether the extension picks a strategy's slot itself ({@link strategyTarget}) instead of leaving it to
+ * cswap, whose strategies would miss that an account cannot be used: its login does not work, or its
+ * quota is used up and only the last reading says so (cswap then takes its usage for unknown, which
+ * `next-available` does not skip, and stays on an active account in that state).
+ */
+export function picksStrategyTarget(snapshot: AccountsSnapshot, now: number): boolean {
+  return snapshot.accounts.some((account) => needsSignIn(account, now) || (account.usage === undefined && quotaUsedUp(account, now) !== undefined));
+}
+
+/**
+ * The slot a strategy should land on when cswap would miss that some account cannot be used
+ * ({@link picksStrategyTarget}). cswap's own strategies skip only disabled slots, slots without a stored
+ * login and those it knows to be full, so they could pick an account whose login has expired and stop
+ * the running sessions; then the extension picks among the
  * accounts that can take over ({@link canTakeOver}, and no limit `models` names is full): `best` the
  * one with the most quota left, `next-available` the next slot after the active one, round the
- * slots. Like cswap's `best`, the extension stays on an active account that has as much quota left (a
+ * slots, and when none can, the next one whose usage is unknown, which cswap does not skip either.
+ * Like cswap's `best`, the extension stays on an active account that has as much quota left (a
  * tie stays) or whose usage is unknown. The colour thresholds play no part.
  */
 export function strategyTarget(read: AccountsSnapshot, strategy: SwitchStrategy, now: number, models?: string): StrategyPick {
@@ -185,13 +199,21 @@ export function strategyTarget(read: AccountsSnapshot, strategy: SwitchStrategy,
     const current = activeAccount(snapshot);
     if (current !== undefined && current.disabled !== true && !needsSignIn(current, now)) {
       const currentUsed = used(current);
-      if (currentUsed === undefined || missingLast(used(best)) >= currentUsed) {
-        return { kind: 'stay' };
+      const bestUsed = used(best);
+      if (currentUsed === undefined || bestUsed === undefined) {
+        return { kind: 'stay', reason: 'usage-unavailable' };
+      }
+      if (bestUsed >= currentUsed) {
+        return { kind: 'stay', reason: 'already-best' };
       }
     }
     return { kind: 'switch', slot: best.slot };
   }
-  const next = candidates.find((account) => active === undefined || account.slot > active) ?? candidates[0];
+  const after = (accounts: readonly Account[]) => accounts.find((account) => active === undefined || account.slot > active) ?? accounts[0];
+  const unread = snapshot.accounts
+    .filter((account) => account.slot !== active && account.disabled !== true && accountReadiness(account, now).state === 'unknown')
+    .sort((a, b) => a.slot - b.slot);
+  const next = after(candidates) ?? after(unread);
   return next === undefined ? { kind: 'none' } : { kind: 'switch', slot: next.slot };
 }
 
@@ -224,7 +246,7 @@ export function buildQuickSwitchItems(read: AccountsSnapshot, options: Presentat
   const accountItem = (account: Account): QuickSwitchItemModel => {
     const active = snapshot.active.slot === account.slot;
     const detail = detailLine(account, active, snapshot, options);
-    const level = hasUnavailableUsage(account) ? 'unknown' : accountLevel(account, options.thresholds);
+    const level = accountLevel(account, options);
     return {
       label: [padDigits(String(account.slot), columns.slotDigits), ...usageColumns(account, options, columns), sanitizeLabel(accountName(account, t))].join(' · '),
       ...(detail.length > 0 ? { detail } : {}),
@@ -233,16 +255,20 @@ export function buildQuickSwitchItems(read: AccountsSnapshot, options: Presentat
       action: { kind: 'account', slot: account.slot, active },
     };
   };
+  const signInReason = (account: Account) => {
+    const problem = usageProblem(account, now, t);
+    return problem?.tone === 'error' ? sanitizeLabel(problem.text) : t('login expired');
+  };
   // Not a switch target: what is wrong, and that picking it signs it in again.
   const signInItem = (account: Account): QuickSwitchItemModel => ({
     label: [
       padDigits(String(account.slot), columns.slotDigits),
-      account.usageStatus === 'relogin_required' || account.usageStatus === 'no_credentials' ? sanitizeLabel(usageStatusText(account.usageStatus, t)) : t('login expired'),
+      signInReason(account),
       sanitizeLabel(accountName(account, t)),
     ].join(' · '),
     detail: canSignInAgain(account)
       ? t('Pick to sign in to it again. Claude Code is not switched to it, so the sessions that are running keep working.')
-      : t('Claude Code is not switched to it while its login does not work. An account added from a token or API key has no sign-in: add a new token instead.'),
+      : t('Claude Code is not switched to it while its login does not work. An account added from a token or API key has no sign-in: remove it, then add the new token.'),
     iconId: 'sign-in',
     action: { kind: 'signIn', slot: account.slot },
   });

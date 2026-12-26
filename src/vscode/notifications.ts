@@ -20,7 +20,7 @@ import { onFocusedSnapshotChange } from './snapshotTransitions';
  * - `cswapManager.notifyOnWeeklyReset` (off by default): which accounts' weekly limit reset, with a
  *   button to switch to one.
  * - `cswapManager.notifyAtUsage` (90% by default): the active account's limiting window reached the
- *   level, while automatic switching is not on.
+ *   level, or its quota is used up, while automatic switching is not on.
  * - `cswapManager.notifyLoginExpiry` (on by default): a stored login expires within three days; with
  *   cswap 1.3 it offers to sign that account in again (`cswap login <slot>`). Once an account cannot
  *   be used without a new sign-in, {@link SignInReminders} reminds of it daily until it is done.
@@ -80,8 +80,13 @@ function announceReset(account: Account, isActive: boolean): void {
 }
 
 function announceUsage(alert: UsageAlert, configuration: ExtensionConfiguration): void {
-  const limit = noticeText(windowLabel(alert.window.key));
-  const text = t('{0} (slot {1}) is at {2} of its {3} limit.', shownName(alert.account), alert.account.slot, formatPercent(alert.pct), limit);
+  const { account, window, pct, until } = alert;
+  const text =
+    window !== undefined
+      ? t('{0} (slot {1}) is at {2} of its {3} limit.', shownName(account), account.slot, formatPercent(pct), noticeText(windowLabel(window.key)))
+      : until === undefined
+        ? t('{0} (slot {1}) has used up its quota.', shownName(account), account.slot)
+        : t('{0} (slot {1}) has used up its quota until {2}.', shownName(account), account.slot, formatDateTime(until));
   const switchBest = t('Switch to most quota left');
   const switchAtLimit = t('Switch automatically when used up');
   void vscode.window.showWarningMessage(text, switchBest, switchAtLimit).then((choice) => {

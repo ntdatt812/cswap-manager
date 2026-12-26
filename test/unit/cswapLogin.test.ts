@@ -58,7 +58,7 @@ describe('a window past its reset time', () => {
     const cleared = accountWithoutPassedResets(account(1, passed), NOW);
     assert.deepEqual(cleared.usage?.windows, [{ key: 'sevenDay', resetsAt: passed }]);
     assert.deepEqual(cleared.usage?.scoped, [{ name: 'Fable', resetsAt: passed }]);
-    assert.equal(accountLevel(cleared, DEFAULT_THRESHOLDS), 'unknown', 'no longer red');
+    assert.equal(accountLevel(cleared, { thresholds: DEFAULT_THRESHOLDS, now: NOW }), 'unknown', 'no longer red');
   });
 
   it('leaves a current reading, and the snapshot itself, as they are', () => {

@@ -132,7 +132,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     versionRead = read.ok ? read.value : known;
     return versionRead;
   };
-  const signIn = new SignInRunner({ resolver, refreshService, cswapVersion, homeDir, memento: context.globalState });
+  const signIn = new SignInRunner({ resolver, refreshService, cswapVersion, homeDir, logger, memento: context.globalState });
   const signInReminders = new SignInReminders({ memento: context.globalState, refreshService, configuration, signIn });
   const statusBar = new StatusBarController({ refreshService, switchService, configuration, autoRefresh, signInReminders });
   const shown = new ShownNotices(context.globalState);

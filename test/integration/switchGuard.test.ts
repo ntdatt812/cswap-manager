@@ -99,6 +99,30 @@ suite('switching never hands Claude Code a dead login (stand-in switch service)'
     }
   });
 
+  test('a strategy does not land on an account whose quota is used up by its last reading', async () => {
+    const { usage, ...rest } = account(2, 15);
+    const refused: Account = { ...rest, usageStatus: 'unavailable', lastGoodUsage: { windows: usage?.windows ?? [], scoped: [], source: 'headers', rejected: { resetsAt: new Date(Date.now() + DAY).toISOString() } } };
+    const { deps, switched, restore } = fixture({ snapshot: listed([account(1, 40), refused, account(4, 20)]) });
+    try {
+      await runSwitch(deps, { kind: 'strategy', strategy: 'next-available' });
+      assert.deepEqual(switched, [{ kind: 'slot', slot: 4 }]);
+    } finally {
+      restore();
+    }
+  });
+
+  test('an account whose token is refused says to add a new token, not to sign in', async () => {
+    const dead: Account = { ...account(2, 15), usageStatus: 'relogin_required', email: 'setup-token-2@token.local' };
+    const { deps, switched, messages, restore } = fixture({ snapshot: listed([account(1, 40), dead]) });
+    try {
+      await runSwitch(deps, { kind: 'slot', slot: 2 });
+      assert.deepEqual(switched, []);
+      assert.match(messages.join('\n'), /^The token of .* has expired, was revoked or is missing\. Claude Code was not switched to it/);
+    } finally {
+      restore();
+    }
+  });
+
   const OLD = 60_000;
   const expired = () => listed([account(1, 40), account(2, 0, -2)], OLD);
 

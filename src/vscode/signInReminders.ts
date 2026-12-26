@@ -8,7 +8,7 @@ import type { RefreshService } from '../core/service/refreshService';
 import type { ExtensionConfiguration } from './configuration';
 import { t } from './presentation';
 import { BACK, pickMany } from './quickPick';
-import type { SignInRunner } from './signIn';
+import { notSignedInText, type SignInEnd, type SignInRunner } from './signIn';
 
 /** The last reminder shown (account keys, no emails). */
 const LAST_KEY = 'cswapManager.signInReminder.last';
@@ -97,7 +97,7 @@ export class SignInReminders implements vscode.Disposable {
       if (end === 'notStarted' || round !== this.round) {
         return;
       }
-      const next = end === 'signedIn' ? 'next' : await this.askAfterFailure(account, index + 1 < accounts.length);
+      const next = end === 'signedIn' ? 'next' : await this.askAfterFailure(account, end, index + 1 < accounts.length);
       if (next === undefined || round !== this.round) {
         return;
       }
@@ -180,10 +180,10 @@ export class SignInReminders implements vscode.Disposable {
     }
   }
 
-  private async askAfterFailure(account: Account, more: boolean): Promise<'again' | 'next' | undefined> {
+  private async askAfterFailure(account: Account, end: SignInEnd, more: boolean): Promise<'again' | 'next' | undefined> {
     const again = t('Try again');
     const next = t('Next account');
-    const choice = await vscode.window.showWarningMessage(t('{0} is not signed in to again yet.', shownLabel(account)), again, ...(more ? [next] : []));
+    const choice = await vscode.window.showWarningMessage(notSignedInText(end, slotLabel(account, t)), again, ...(more ? [next] : []));
     return choice === again ? 'again' : choice === next ? 'next' : undefined;
   }
 }

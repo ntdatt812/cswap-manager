@@ -56,7 +56,7 @@ describe('usage alert', () => {
     const alert = usageAlert(current, 90, NOW);
     assert.ok(alert);
     assert.equal(alert.account.slot, 1, 'the active account, not the fullest one');
-    assert.equal(alert.window.key, 'fiveHour');
+    assert.equal(alert.window?.key, 'fiveHour');
     assert.equal(alert.pct, 92);
     assert.deepEqual(alert.notice, { id: `usage|${displayNameKey(alert.account)}|fiveHour`, at: NOW + 2 * HOUR, until: NOW + 2 * HOUR });
     assert.ok(!alert.notice.id.includes('example.com'), 'no email in what is stored');
@@ -104,7 +104,7 @@ describe('usage alert', () => {
     const alertFor = (key: string) => usageAlert(snapshot([{ number: 1, email: 'a@example.com', usage: { [key]: { pct: 95, resetsAt: at(2 * HOUR) } } }]), 90, NOW);
     const alert = alertFor(longKey('w'));
     assert.ok(alert);
-    assert.equal(alert.window.key, longKey('w'), 'the window itself is untouched');
+    assert.equal(alert.window?.key, longKey('w'), 'the window itself is untouched');
     assert.ok(alert.notice.id.length <= MAX_NOTICE_ID_LENGTH, `${alert.notice.id.length} characters`);
     assert.match(alert.notice.id, /^usage\|[0-9a-f]{16}\|#[0-9a-f]{16}$/);
     const readBack = readNoticeRecords(JSON.parse(JSON.stringify(rememberNotice([], alert.notice, NOW))));

@@ -29,6 +29,15 @@ const SWITCH_LINE = (dryRun: boolean) =>
   `{"schemaVersion":1,"event":"switch","ts":"t","trigger":"proactive","from":{"number":5,"email":"a@example.com"},"to":{"number":4,"email":"b@example.com"},"warnings":[],"dryRun":${dryRun}}`;
 
 describe('auto-switch event parsing', () => {
+  it('tells an idle account from an unreachable network (cswap 1.8 gives both as active-idle)', () => {
+    const reasonOf = (detail: string) => {
+      const [event] = parseAutoEvents(JSON.stringify({ schemaVersion: 1, event: 'no-switch', reason: 'active-idle', detail }));
+      return event?.kind === 'no-switch' ? event.reason : undefined;
+    };
+    assert.equal(reasonOf('token expired while Claude Code is idle; resumes on next use'), 'active-idle');
+    assert.equal(reasonOf('token expired and the refresh cannot reach the network; resumes when it returns'), 'active-offline');
+  });
+
   it('parses the observed poll/no-switch stream without keeping emails', () => {
     const events = parseAutoEvents(OBSERVED_NO_SWITCH);
     assert.deepEqual(events, [

@@ -6,9 +6,12 @@ import type { Account, AccountsSnapshot } from '../core/model/types';
 import { needsSignIn } from '../core/model/accountPolicy';
 import { accountAt } from '../core/model/reconcile';
 import { slotLabel } from '../core/presentation/accountTree';
+import { accountKey } from '../core/presentation/notifications';
+import { accountsToSignIn } from '../core/presentation/readiness';
 import { noticeText } from '../core/security/redact';
 import type { RefreshService } from '../core/service/refreshService';
 import { offerCswapUpdate } from './accountApps';
+import type { Logger } from './logger';
 import { t } from './presentation';
 import { askWithBack, BACK, pickOne } from './quickPick';
 import { createGuardedTerminal, GUARDED_ENV } from './terminals';
@@ -19,6 +22,8 @@ export interface SignInDependencies {
   /** The installed cswap's version, when it can be read. */
   readonly cswapVersion: CswapVersionProvider;
   readonly homeDir: string;
+  /** Gets how each sign-in ended: the slot and the outcome, never whose account it is. */
+  readonly logger?: Pick<Logger, 'info'>;
   /** Remembers the way of signing in last used, which the next sign-in offers first. */
   readonly memento?: vscode.Memento;
   /** How to sign in; asked with a picker when absent (tests answer here). */
@@ -34,11 +39,53 @@ export interface SignInStep {
 }
 
 /**
- * How a sign-in ended: `signedIn` once cswap holds the new login, `notSignedIn` when cswap or the
- * person stopped before that, `notStarted` when nothing ran (the picker was closed, cswap is too old
- * or was not found, or another sign-in is under way).
+ * How a sign-in ended:
+ * - `signedIn`: cswap holds the new login;
+ * - `refused`: cswap ended with an error, such as a browser signed in as another account;
+ * - `unchanged`: cswap ended normally and stored nothing. It was cancelled or, for a new account, the
+ *   browser signed in as the one Claude Code is using, whose login cswap keeps;
+ * - `unconfirmed`: cswap ended normally, but the accounts could not be read again;
+ * - `notSignedIn`: the person stopped it;
+ * - `notStarted`: nothing ran (the picker was closed, cswap is too old or was not found, or another
+ *   sign-in is under way).
  */
-export type SignInEnd = 'signedIn' | 'notSignedIn' | 'notStarted';
+export type SignInEnd = 'signedIn' | 'refused' | 'unchanged' | 'unconfirmed' | 'notSignedIn' | 'notStarted';
+
+/** cswap's exit code when it gives a reason; a sign-in stopped with Ctrl+C ends with 0 or 130. */
+const REFUSED_EXIT_CODE = 1;
+
+/** How long a chosen way of signing in waits for the accounts to be read before the terminal opens. */
+const READ_BEFORE_WAIT_MS = 3_000;
+
+const linkMethodLabel = () => t('Open a sign-in link myself');
+
+/**
+ * What to say of a sign-in that is not known to have worked; without `label` it was to add an account.
+ * The usual cause is a browser already signed in to claude.ai as another account, which cswap says in
+ * its terminal only.
+ */
+export function notSignedInText(end: SignInEnd, label: string | undefined): string {
+  if (end === 'unconfirmed') {
+    return t('The accounts could not be read after the sign-in, so it is not known whether it worked.');
+  }
+  // cswap says nothing when the person stops it, and in Restricted Mode its terminal closes with it.
+  const saysWhy = end !== 'notSignedIn' && vscode.workspace.isTrusted;
+  return noticeText(
+    [
+      label === undefined ? t('No account was added.') : t('{0} is not signed in to again yet.', label),
+      ...(saysWhy ? [t('The terminal says why.')] : []),
+      label === undefined
+        ? t('If the browser signed in as an account you already use, choose "{0}" and open the link in a private window.', linkMethodLabel())
+        : t('If the browser signed in as another account, choose "{0}" and open the link in a private window.', linkMethodLabel()),
+    ].join(' '),
+  );
+}
+
+/** A button that signs in the first account that needs it, if there is one. */
+function signInExpiredButton(snapshot: AccountsSnapshot | undefined): { readonly title: string; readonly slot: number } | undefined {
+  const [first] = snapshot === undefined ? [] : accountsToSignIn(snapshot, Date.now());
+  return first === undefined ? undefined : { title: t('Sign in to slot {0} again', first.slot), slot: first.slot };
+}
 
 /** How a sign-in goes: cswap 1.3's `--browser`/`--sso`, and for a new account an address to pre-fill. */
 export interface SignInChoice {
@@ -112,9 +159,54 @@ export class SignInRunner implements vscode.Disposable {
     return supportsSignIn(await this.deps.cswapVersion(supportsSignIn));
   }
 
-  /** Signs in to a new account, or with `slot`, signs that stored account in again. */
+  /**
+   * Signs in to a new account, or with `slot`, signs that stored account in again. Resolves once the
+   * terminal is open. How it ended is said later, unless the person stopped it.
+   */
   async start(slot?: number): Promise<void> {
-    await this.begin(slot);
+    const run = await this.begin(slot);
+    void run?.ended.then((end) => this.reportNotSignedIn(end, slot));
+  }
+
+  private async reportNotSignedIn(end: SignInEnd, slot: number | undefined): Promise<void> {
+    // A stored account's sign-in that ends normally without a new login was cancelled.
+    if (end === 'signedIn' || end === 'notSignedIn' || (end === 'unchanged' && slot !== undefined)) {
+      return;
+    }
+    const { snapshot } = this.deps.refreshService.getState();
+    const account = slot === undefined ? undefined : accountAt(snapshot, slot);
+    const text = notSignedInText(end, slot === undefined ? undefined : account === undefined ? `#${slot}` : slotLabel(account, t));
+    if (end === 'unconfirmed') {
+      const refresh = t('Refresh');
+      if ((await vscode.window.showWarningMessage(text, refresh)) === refresh) {
+        void vscode.commands.executeCommand('cswapManager.refresh');
+      }
+      return;
+    }
+    const again = t('Try again');
+    const expired = slot === undefined ? signInExpiredButton(snapshot) : undefined;
+    const buttons = [again, ...(expired === undefined ? [] : [expired.title])];
+    const choice = await (end === 'unchanged' ? vscode.window.showInformationMessage(text, ...buttons) : vscode.window.showWarningMessage(text, ...buttons));
+    if (choice === again) {
+      await this.startAgain(slot, account);
+    } else if (expired !== undefined && choice === expired.title) {
+      await this.start(expired.slot);
+    }
+  }
+
+  /** The same sign-in once more; the account can have moved to another slot since. */
+  private async startAgain(slot: number | undefined, account: Account | undefined): Promise<void> {
+    if (slot === undefined) {
+      await this.start();
+      return;
+    }
+    const listed = this.deps.refreshService.getState().snapshot?.accounts ?? [];
+    const now = account === undefined ? undefined : listed.find((candidate) => accountKey(candidate) === accountKey(account));
+    if (now === undefined) {
+      void vscode.window.showWarningMessage(t('That account is no longer listed by cswap. Refresh and try again.'));
+      return;
+    }
+    await this.start(now.slot);
   }
 
   /** Signs a stored account in again and waits until that sign-in has ended. */
@@ -155,24 +247,28 @@ export class SignInRunner implements vscode.Disposable {
       void vscode.window.showErrorMessage(t('The cswap executable was not found. Check the cswap path in Cswap Settings.'));
       return undefined;
     }
+    // Read while the person chooses: a login renewed elsewhere since the list was read is not this one's doing.
+    const reading = this.accountsNow();
     const choice = await (this.deps.chooseSignIn ?? ((target) => this.askHow(target, step)))(slot);
     const args = choice === undefined ? undefined : signInArgs(slot, choice);
     if (args === undefined) {
       return undefined;
     }
-    const before = await this.accountsNow();
+    const before = await this.soonOrShown(reading);
     const name = slot === undefined ? t('Cswap: sign in') : t('Cswap: sign in to slot {0}', slot);
     let settle: (end: SignInEnd | Promise<SignInEnd>) => void = () => undefined;
     const run: Run = { name, ended: new Promise((resolve) => (settle = resolve)) };
     // Under way until the accounts have been read again: a new round started before that would ask
     // for the account just signed in to.
     const ended = (exitCode: number | undefined) => {
-      const end = exitCode === undefined ? Promise.resolve<SignInEnd>('notSignedIn') : this.finish(slot, before).catch((): SignInEnd => 'notSignedIn');
+      const finished = exitCode === undefined ? Promise.resolve<SignInEnd>('notSignedIn') : this.finish(slot, before, exitCode);
       settle(
-        end.finally(() => {
+        finished.catch((): SignInEnd => 'unconfirmed').then((end) => {
           if (this.run === run) {
             this.run = undefined;
           }
+          this.deps.logger?.info(`sign-in (${slot === undefined ? 'new account' : `slot ${slot}`}): ${end} (exit ${exitCode ?? 'none'})`);
+          return end;
         }),
       );
     };
@@ -200,7 +296,7 @@ export class SignInRunner implements vscode.Disposable {
       const picked = await pickOne<vscode.QuickPickItem & { readonly method: SignInMethod }>(
         [
           {
-            label: `$(link-external) ${t('Open a sign-in link myself')}`,
+            label: `$(link-external) ${linkMethodLabel()}`,
             detail: t('cswap prints a link: open it in the browser or profile where that account is signed in, then paste the code it shows into the terminal. Works for any account.'),
             method: 'link',
           },
@@ -298,27 +394,48 @@ export class SignInRunner implements vscode.Disposable {
     terminal.show();
   }
 
-  /** The accounts as they are before the sign-in: the list shown, or read now when there is none yet. */
+  /** The accounts read again; undefined when that failed. */
+  private async readAccounts(): Promise<AccountsSnapshot | undefined> {
+    const read = await this.deps.refreshService.refresh({ requireFresh: true }).catch(() => undefined);
+    return read?.ok === true ? read.snapshot : undefined;
+  }
+
+  /** The accounts as they are before the sign-in; those shown when they cannot be read now. */
   private async accountsNow(): Promise<readonly Account[] | undefined> {
-    const shown = this.deps.refreshService.getState().snapshot;
-    if (shown !== undefined) {
-      return shown.accounts;
+    return ((await this.readAccounts()) ?? this.deps.refreshService.getState().snapshot)?.accounts;
+  }
+
+  /** What `reading` gives, or the accounts shown when it takes too long: nothing on screen says that it is awaited. */
+  private async soonOrShown(reading: Promise<readonly Account[] | undefined>): Promise<readonly Account[] | undefined> {
+    const shown = this.deps.refreshService.getState().snapshot?.accounts;
+    if (shown === undefined) {
+      return reading;
     }
-    const read = await this.deps.refreshService.refresh({ requireFresh: true });
-    return read.ok ? read.snapshot.accounts : undefined;
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<readonly Account[]>((resolve) => (timer = setTimeout(() => resolve(shown), READ_BEFORE_WAIT_MS)));
+    return Promise.race([reading, late]).finally(() => clearTimeout(timer));
   }
 
   /**
-   * After cswap ended: what changed is announced; anything else cswap has said in the terminal. Its exit
-   * code does not say whether it signed in (a cancelled sign-in also ends with 0), only the accounts do.
+   * After cswap ended: what changed is announced. Whether an account was signed in to, only the accounts
+   * say: cswap also exits 0 when it stored nothing.
    */
-  private async finish(slot: number | undefined, before: readonly Account[] | undefined): Promise<SignInEnd> {
-    const refreshed = await this.deps.refreshService.refresh({ requireFresh: true });
-    if (!refreshed.ok || before === undefined) {
-      return 'notSignedIn';
+  private async finish(slot: number | undefined, before: readonly Account[] | undefined, exitCode: number): Promise<SignInEnd> {
+    const after = await this.readAccounts();
+    const known = after !== undefined && before !== undefined;
+    if (known) {
+      const signedIn =
+        slot === undefined
+          ? this.reportAdded(before, after) || (exitCode === 0 && this.reportRenewed(before, after))
+          : this.reportSignedInAgain(before, slot, after);
+      if (signedIn) {
+        return 'signedIn';
+      }
     }
-    const done = slot === undefined ? this.reportAdded(before, refreshed.snapshot) : this.reportSignedInAgain(before, slot, refreshed.snapshot);
-    return done ? 'signedIn' : 'notSignedIn';
+    if (exitCode === 0) {
+      return known ? 'unchanged' : 'unconfirmed';
+    }
+    return exitCode === REFUSED_EXIT_CODE ? 'refused' : 'notSignedIn';
   }
 
   private reportAdded(before: readonly Account[], snapshot: AccountsSnapshot): boolean {
@@ -334,6 +451,29 @@ export class SignInRunner implements vscode.Disposable {
           void vscode.commands.executeCommand('cswapManager.switchToAccount', { slot: added.slot });
         }
       });
+    return true;
+  }
+
+  /**
+   * A sign-in to a new account that turned out to be one already stored, and not the one Claude Code is
+   * using: cswap renews its login and adds nothing. It happens when the browser is signed in as it.
+   */
+  private reportRenewed(before: readonly Account[], snapshot: AccountsSnapshot): boolean {
+    const renewed = snapshot.accounts.find((account) => signedInAgain(before.find((earlier) => earlier.slot === account.slot), account));
+    if (renewed === undefined) {
+      return false;
+    }
+    const text = t(
+      '{0} is already in cswap: its login was renewed and no account was added. To sign in to another account, choose "{1}" and open the link in a private window.',
+      slotLabel(renewed, t),
+      linkMethodLabel(),
+    );
+    const expired = signInExpiredButton(snapshot);
+    void vscode.window.showWarningMessage(noticeText(text), ...(expired === undefined ? [] : [expired.title])).then((choice) => {
+      if (expired !== undefined && choice === expired.title) {
+        void this.start(expired.slot);
+      }
+    });
     return true;
   }
 

@@ -15,7 +15,7 @@ export interface CompatibilityAssessment {
 
 /**
  * CLI release lines verified against this extension (source review + live probes, see
- * docs/CLI-CONTRACT.md): 1.1.x was the development baseline, 1.2.0 to 1.7.0 were re-verified.
+ * docs/CLI-CONTRACT.md): 1.1.x was the development baseline, 1.2.0 to 1.8.0 were re-verified.
  */
 export const TESTED_CLI_LINES: ReadonlyArray<{ readonly major: number; readonly minor: number }> = [
   { major: 1, minor: 1 },
@@ -25,6 +25,7 @@ export const TESTED_CLI_LINES: ReadonlyArray<{ readonly major: number; readonly 
   { major: 1, minor: 5 },
   { major: 1, minor: 6 },
   { major: 1, minor: 7 },
+  { major: 1, minor: 8 },
 ];
 
 /** Parses the output of `cswap --version` (observed: `cswap 1.1.0`). */

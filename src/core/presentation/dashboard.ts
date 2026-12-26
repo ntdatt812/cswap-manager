@@ -28,7 +28,6 @@ import {
   paceRows,
   hasCustomName,
   describeView,
-  hasUnavailableUsage,
   relativeAge,
   shownOrganization,
   usableAgainAt,
@@ -36,12 +35,12 @@ import {
   type PresentationOptions,
   type Translate,
 } from './accountTree';
-import { clamp, compactDuration, formatPercent, maxUsagePct, usageAgeMs, usageLevel, WEEKLY_WINDOW, windowLabel, fullestWindow, soonestReset } from './format';
+import { clamp, compactDuration, formatPercent, maxUsagePct, usageAgeMs, usageLevel, WEEKLY_WINDOW, windowLabel, fullestWindow, quotaUsedUp, soonestReset } from './format';
 import { reportedWindowKeys, planName } from './limits';
 import { manageRows } from './accountActions';
 import { buildCapacity, buildInsights, buildTimeline } from './dashboardInsights';
 import { autoSwitchModeLabel, autoSwitchStrategyLabel } from './quickSettings';
-import { usageStatusText, usageStatusTone } from './usageStatus';
+import { usageErrorText, usageProblem } from './usageStatus';
 import { accountWithoutPassedResets, withoutPassedResets } from './passedResets';
 
 export interface DashboardOptions extends PresentationOptions {
@@ -157,7 +156,7 @@ function usageMeters(prefix: string, usage: AccountUsage, options: PresentationO
   ];
 }
 
-function statusOf(account: Account, active: boolean, t: Translate): { text: string; tone: Tone } {
+function statusOf(account: Account, active: boolean, { t, now }: DashboardOptions): { text: string; tone: Tone } {
   const parts: string[] = [];
   const tones: Tone[] = [];
   if (active) {
@@ -168,9 +167,10 @@ function statusOf(account: Account, active: boolean, t: Translate): { text: stri
     parts.push(t('Disabled'));
     tones.push('neutral');
   }
-  if (hasUnavailableUsage(account)) {
-    parts.push(usageStatusText(account.usageStatus, t));
-    tones.push(usageStatusTone(account.usageStatus));
+  const problem = usageProblem(account, now, t);
+  if (problem !== undefined) {
+    parts.push(problem.text);
+    tones.push(problem.tone);
   } else if (account.usage === undefined) {
     parts.push(t('usage unknown'));
     tones.push('warning');
@@ -186,20 +186,19 @@ function usageSection(account: Account, active: boolean, options: PresentationOp
   const { t } = options;
   const sections: DetailSection[] = [];
   const notes: string[] = [];
-  if (hasUnavailableUsage(account)) {
-    notes.push(t('Usage status: {0}.', usageStatusText(account.usageStatus, t)));
+  const usedUp = quotaUsedUp(account, options.now);
+  const problem = usageProblem(account, options.now, t);
+  if (usedUp !== undefined) {
+    notes.push(usedUp.until === undefined ? t('Its quota is used up.') : t('Its quota is used up until {0}.', options.formatDateTime(usedUp.until)));
+  } else if (problem !== undefined) {
+    notes.push(t('Usage status: {0}.', problem.text));
   }
   if (account.usageError !== undefined) {
-    notes.push(t('Last fetch error: {0}.', account.usageError));
+    notes.push(t('Last fetch error: {0}.', usageErrorText(account.usageError, t)));
   }
   const retry = epochOf(account.usageRetryAt);
   if (retry !== undefined) {
     notes.push(t('Next fetch attempt: {0}.', options.formatDateTime(retry)));
-  }
-  const rejected = account.usage?.rejected;
-  if (rejected !== undefined) {
-    const until = epochOf(rejected.resetsAt);
-    notes.push(until === undefined ? t('The server refused this account for quota.') : t('The server refused this account for quota until {0}.', options.formatDateTime(until)));
   }
   if (account.usage === undefined && notes.length === 0) {
     notes.push(t('cswap did not report usage for this account.'));
@@ -358,8 +357,9 @@ export function buildAccountDetail(read: Account, snapshot: AccountsSnapshot, op
   if (planLabel !== undefined) {
     badges.push({ text: planLabel, tone: account.plan?.expired === true ? 'warning' : 'neutral' });
   }
-  if (hasUnavailableUsage(account)) {
-    badges.push({ text: usageStatusText(account.usageStatus, t), tone: usageStatusTone(account.usageStatus) });
+  const problem = usageProblem(account, options.now, t);
+  if (problem !== undefined) {
+    badges.push({ text: problem.text, tone: problem.tone });
   }
   const subtitle = [t('Slot {0}', account.slot), hasCustomName(account) ? account.email : undefined, shownOrganization(account)]
     .filter((part): part is string => part !== undefined)
@@ -409,9 +409,9 @@ function usageCells(account: Account, windowKeys: readonly string[], options: Da
 function buildRow(account: Account, snapshot: AccountsSnapshot, options: DashboardOptions, windowKeys: readonly string[]): DashboardRow {
   const { t, now } = options;
   const active = snapshot.active.slot === account.slot;
-  const status = statusOf(account, active, t);
+  const status = statusOf(account, active, options);
   // The same status without "Active": only problems are flagged next to the name.
-  const problems = statusOf(account, false, t);
+  const problems = statusOf(account, false, options);
   const resetEpoch = soonestReset(account, now);
   const maxPct = maxUsagePct(account);
   const plan = planName(account);
@@ -456,7 +456,7 @@ function activeOverview(snapshot: AccountsSnapshot, options: DashboardOptions): 
   if (account === undefined) {
     return undefined;
   }
-  const problems = statusOf(account, false, t);
+  const problems = statusOf(account, false, options);
   const plan = planName(account);
   return {
     slot: account.slot,
@@ -465,7 +465,7 @@ function activeOverview(snapshot: AccountsSnapshot, options: DashboardOptions): 
     ...(plan === undefined ? {} : { plan }),
     meters: account.usage === undefined ? [] : usageMeters('active:', account.usage, options),
     ...(problems.tone === 'ok' ? {} : { flag: { text: problems.text, tone: problems.tone } }),
-    level: accountLevel(account, options.thresholds),
+    level: accountLevel(account, options),
   };
 }
 

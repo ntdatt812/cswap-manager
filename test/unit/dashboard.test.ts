@@ -75,13 +75,13 @@ describe('buildDashboardModel', () => {
     assert.equal(model.freshnessTone, 'ok');
     assert.equal(model.activeOverview?.slot, 1);
     assert.equal(model.activeOverview?.name, 'work');
-    assert.equal(model.activeOverview?.level, 'warning');
+    assert.equal(model.activeOverview?.level, 'critical', 'the server refuses it, whatever its figures say');
     assert.deepEqual(
       model.activeOverview?.meters.map((meter) => meter.label),
       ['5h', '7d', 'Spend', 'ModelA'],
     );
     // Only alice counts: bob is disabled and carol has no current usage.
-    assert.equal(model.capacity?.value, '0.2 / 1');
+    assert.equal(model.capacity?.value, '0.0 / 1');
     assert.equal(model.capacity?.detail, '2 not counted (disabled or usage unknown)');
     assert.deepEqual(
       model.insights.map((insight) => insight.id),
@@ -97,7 +97,9 @@ describe('buildDashboardModel', () => {
   });
 
   it('flags only problems next to a name, never plain "Active"', () => {
-    assert.equal(model.rows[0]?.flag, undefined);
+    assert.deepEqual(model.rows[0]?.flag, { text: 'quota used up', tone: 'error' });
+    const later = Date.parse('2026-11-24T05:00:00Z');
+    assert.equal(buildDashboardModel(ready(), options({ now: later })).rows[0]?.flag, undefined, 'the refusal has ended');
     assert.deepEqual(model.rows[1]?.flag, { text: 'Disabled · usage unavailable', tone: 'warning' });
   });
 
@@ -117,7 +119,7 @@ describe('buildDashboardModel', () => {
       ['5h 25% normal', '7d 82% warning', 'Spend 25% normal'],
     );
     assert.equal(alice?.resetText, 'in 2h 0m');
-    assert.equal(alice?.statusText, 'Active');
+    assert.equal(alice?.statusText, 'Active · quota used up');
     assert.equal(bob?.statusText, 'Disabled · usage unavailable');
     assert.equal(bob?.statusTone, 'warning');
     assert.equal(carol?.statusText, 're-login required');
@@ -154,7 +156,7 @@ describe('buildDashboardModel', () => {
     assert.equal(cardFiveHour?.pace, undefined);
     const spend = usage?.meters.find((meter) => meter.id === 'window:spend');
     assert.equal(spend?.facts[0]?.value, '12.5 / 50 USD');
-    assert.match(usage?.note ?? '', /refused this account for quota until/);
+    assert.match(usage?.note ?? '', /Its quota is used up until 2026-11-24T05:00/);
     assert.equal(usage?.meters.find((meter) => meter.id === 'scope:0'), undefined, 'on the active card instead');
     assert.equal(model.activeOverview?.meters.find((meter) => meter.id === 'active:scope:0')?.label, 'ModelA');
   });
@@ -162,7 +164,7 @@ describe('buildDashboardModel', () => {
   it('marks last-known usage as not current and explains the fetch error', () => {
     const usage = section(bob, 'Usage');
     assert.equal(usage?.meters.length, 0);
-    assert.match(usage?.note ?? '', /Usage status: usage unavailable\. Last fetch error: http-429\. Next fetch attempt: 2026-11-24T04:10/);
+    assert.match(usage?.note ?? '', /Usage status: usage unavailable\. Last fetch error: too many usage requests; cswap waits before asking again\. Next fetch attempt: 2026-11-24T04:10/);
     const lastKnown = section(bob, 'Last known usage');
     assert.equal(lastKnown?.noteTone, 'warning');
     assert.match(lastKnown?.note ?? '', /6h ago; this is not current data/);
@@ -171,7 +173,7 @@ describe('buildDashboardModel', () => {
   });
 
   it('builds header, account, plan and freshness details', () => {
-    assert.deepEqual(alice?.detail.badges.map((badge) => badge.text), ['Active', 'Max']);
+    assert.deepEqual(alice?.detail.badges.map((badge) => badge.text), ['Active', 'Max', 'quota used up']);
     assert.equal(alice?.detail.subtitle, 'Slot 1 · alice@example.com · Example Org A');
     assert.equal(alice?.detail.canSwitch, false, 'already active');
     assert.equal(bob?.detail.canSwitch, true);

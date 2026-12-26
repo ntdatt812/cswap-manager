@@ -99,6 +99,36 @@ describe('CswapCli', () => {
     assert.equal(finished[0]?.error?.kind, 'non-zero-exit');
   });
 
+  it('keeps the reason of a cswap 1.8 failure and the running sessions it names apart', async () => {
+    // As `switcher._ensure_no_live_session` and `printer.describe_session` of 1.8.0 write it.
+    const stderr = [
+      'Error: Account-3 (bob@example.com) has a live session-mode Claude instance (PID 4242, 4243). Exit it first, then retry --remove-account.',
+      '  PID 4242  "Fix bob@example.com\'s build"  C:\\Users\\dev\\app  (cli, busy, started 2h ago)',
+      '  PID 4243',
+      '',
+    ].join('\n');
+    const { cli, finished } = makeCli(new FakeRunner(() => exited('', 1, stderr)));
+    const outcome = await cli.manage({ kind: 'remove', slot: 3 });
+    assert.ok(!outcome.ok);
+    assert.equal(outcome.error.detail, 'Error: Account-3 (<email>) has a live session-mode Claude instance (PID 4242, 4243). Exit it first, then retry --remove-account.');
+    assert.deepEqual(outcome.error.sessions, ['PID 4242  "Fix <email>\'s build"  ~\\app  (cli, busy, started 2h ago)', 'PID 4243']);
+    // The log line is made from `detail`: no session title or folder in it.
+    assert.doesNotMatch(finished[0]?.error?.detail ?? '', /build|app/);
+
+    const json = JSON.stringify({ schemaVersion: 1, error: { type: 'SwitchError', message: 'Account-2 (bob@example.com) is in use.\n  PID 7  "Title"  ~/x  (cli)' } });
+    const switched = await makeCli(new FakeRunner(() => exited(json, 1))).cli.switch({ kind: 'slot', slot: 2 });
+    assert.ok(!switched.ok);
+    assert.equal(switched.error.detail, 'SwitchError: Account-2 (<email>) is in use.');
+    assert.deepEqual(switched.error.sessions, ['PID 7  "Title"  ~/x  (cli)']);
+  });
+
+  it('keeps session titles out of the log when a command is stopped, too', async () => {
+    const stderr = 'Warning: bob@example.com (slot 2) has a live session-mode instance (PID 7).\n  PID 7  "Secret plan"  ~/x  (cli)\n';
+    const { cli, finished } = makeCli(new FakeRunner(() => ({ kind: 'failed', failure: 'timeout', stderr, durationMs: 5 })));
+    assert.ok(!(await cli.importAccounts('C:\\Users\\dev\\a.json', false)).ok);
+    assert.equal(finished[0]?.error?.detail, 'Warning: <email> (slot 2) has a live session-mode instance (PID 7).');
+  });
+
   it('maps malformed JSON and unexpected shapes', async () => {
     const malformed = makeCli(new FakeRunner(() => exited('{oops')));
     const outcome = await malformed.cli.list();

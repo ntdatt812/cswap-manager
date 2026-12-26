@@ -6,11 +6,12 @@ import { AUTO_SWITCH_RULE_KEYS, autoSwitchRuleArgs, type AutoSwitchRuleKey } fro
 import { parseErrorEnvelope, parseListOutput, parseStatusOutput, parseSwitchOutput, type ParseResult } from '../model/parsers';
 import { parseTokenReport, tokensArgs, type TokenReport } from '../model/tokens';
 import type { ListPayload, StatusPayload, SwitchResult } from '../model/types';
-import { redactLine, redactText, stripAnsi } from '../security/redact';
+import { redactLine, redactText, stripAnsi, type RedactOptions } from '../security/redact';
 import {
   cliError,
   errorKindForProcessFailure,
   errorKindForResolution,
+  splitSessions,
   type CliCommandId,
   type CliError,
   type ReadOnlyCommandId,
@@ -394,6 +395,11 @@ type OutputParser<T> = (stdout: string, exitCode: number | null, stderr: string)
 /** For commands whose success is the exit code: their human text is not read. */
 const IGNORE_OUTPUT: OutputParser<void> = () => ({ ok: true, value: undefined });
 
+/** The running sessions an error names, redacted. */
+function sessionsInTheWay(sessions: readonly string[], redaction: RedactOptions): Pick<CliError, 'sessions'> {
+  return sessions.length === 0 ? {} : { sessions: sessions.map((line) => redactText(line, { ...redaction, maxLength: 200 })) };
+}
+
 /** For commands that report on stderr only (export/import). */
 function fromStderr<T>(parse: (stderr: string) => ParseResult<T>): OutputParser<T> {
   return (_stdout, _exitCode, stderr) => parse(stderr);
@@ -624,7 +630,7 @@ export class CswapCli {
       if (result.failure === 'not-found') {
         this.deps.onExecutableMissing?.();
       }
-      const detail = redactLine(result.stderr, 'last', redaction);
+      const detail = redactLine(splitSessions(result.stderr).text, 'last', redaction);
       return this.fail(baseMeta, cliError(errorKindForProcessFailure(result.failure), { command, ...(detail ? { detail } : {}) }));
     }
 
@@ -633,19 +639,24 @@ export class CswapCli {
     if (result.exitCode !== 0 && !accepted) {
       const envelope = parseErrorEnvelope(result.stdout);
       if (envelope !== undefined) {
-        const text = [envelope.type, envelope.message].filter((part): part is string => part !== undefined).join(': ');
+        const said = splitSessions([envelope.type, envelope.message].filter((part): part is string => part !== undefined).join(': '));
         return this.fail(
           meta,
           cliError('cli-reported-error', {
             command,
             exitCode: result.exitCode,
             ...(envelope.type && ERROR_TYPE_PATTERN.test(envelope.type) ? { cliErrorType: envelope.type } : {}),
-            ...(text ? { detail: redactText(text, { ...redaction, maxLength: 200 }) } : {}),
+            ...(said.text ? { detail: redactText(said.text, { ...redaction, maxLength: 200 }) } : {}),
+            ...sessionsInTheWay(said.sessions, redaction),
           }),
         );
       }
-      const detail = redactLine(result.stderr, 'last', redaction);
-      return this.fail(meta, cliError('non-zero-exit', { command, exitCode: result.exitCode, ...(detail ? { detail } : {}) }));
+      const said = splitSessions(result.stderr);
+      const detail = redactLine(said.text, 'last', redaction);
+      return this.fail(
+        meta,
+        cliError('non-zero-exit', { command, exitCode: result.exitCode, ...(detail ? { detail } : {}), ...sessionsInTheWay(said.sessions, redaction) }),
+      );
     }
 
     const stderrNotice = redactLine(result.stderr, 'first', redaction);

@@ -164,7 +164,7 @@ describe('pay-as-you-go spend and resets that have passed', () => {
   const spent = account(1, 20, { usage: { windows: [{ key: 'sevenDay', pct: 20, resetsAt: at(3 * DAY) }, { key: 'spend', pct: 100, resetsAt: at(DAY) }], scoped: [] } });
 
   it('does not take a used-up spend limit for a full plan', () => {
-    assert.equal(accountLevel(spent, DEFAULT_THRESHOLDS), 'normal');
+    assert.equal(accountLevel(spent, options), 'normal');
     assert.equal(canTakeOver(spent, NOW), true);
     assert.equal(fullestWindow(spent)?.key, 'sevenDay');
     assert.equal(maxUsagePct(spent), 20);

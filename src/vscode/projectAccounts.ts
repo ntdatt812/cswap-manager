@@ -4,6 +4,7 @@ import { remoteControlArgs, type CswapCli } from '../core/cli/cswapCli';
 import type { CachedExecutableResolver } from '../core/cli/executableResolver';
 import { mappingFor, ownMapping, type MappingEntry } from '../core/model/mappings';
 import type { Account } from '../core/model/types';
+import { canSignInAgain, needsSignIn } from '../core/model/accountPolicy';
 import { accountAt } from '../core/model/reconcile';
 import { accountName, slotLabel } from '../core/presentation/accountTree';
 import { sanitizeLabel, noticeText } from '../core/security/redact';
@@ -74,7 +75,7 @@ export class ProjectAccounts {
     if (account === undefined) {
       return;
     }
-    await this.startRun(['run', String(account.slot)], t('Claude · {0}', sanitizeLabel(slotLabel(account, t))));
+    await this.startRun(['run', String(account.slot)], t('Claude · {0}', sanitizeLabel(slotLabel(account, t))), account);
   }
 
   /**
@@ -87,7 +88,7 @@ export class ProjectAccounts {
     if (account === undefined || args === undefined) {
       return;
     }
-    await this.startRun(args, t('Remote Control · {0}', sanitizeLabel(slotLabel(account, t))));
+    await this.startRun(args, t('Remote Control · {0}', sanitizeLabel(slotLabel(account, t))), account);
   }
 
   /** Opens Claude Code with the account mapped to this project (a bare `cswap run` in the folder). */
@@ -111,7 +112,7 @@ export class ProjectAccounts {
       return;
     }
     const account = this.account(entry.slot);
-    await this.startRun(['run'], t('Claude · {0}', sanitizeLabel(account === undefined ? `#${entry.slot}` : slotLabel(account, t))), folder);
+    await this.startRun(['run'], t('Claude · {0}', sanitizeLabel(account === undefined ? `#${entry.slot}` : slotLabel(account, t))), account, folder);
   }
 
   /** Maps (or unmaps) a project folder to an account with `cswap map/unmap`, then reads it back. */
@@ -215,18 +216,47 @@ export class ProjectAccounts {
   }
 
   /**
+   * cswap 1.8 starts no session from a login the server refuses, and the terminal closes at once with
+   * its reason; an earlier cswap starts Claude Code signed out. So signing in is offered first. The
+   * account's `cswap run` profile can hold a login of its own that still works, hence the way on.
+   */
+  private async mayStart(account: Account): Promise<boolean> {
+    if (!needsSignIn(account, Date.now())) {
+      return true;
+    }
+    const again = t('Sign In Again');
+    const anyway = t('Start Anyway');
+    const choice = await vscode.window.showWarningMessage(
+      noticeText(
+        canSignInAgain(account)
+          ? t('{0} needs signing in again: its login has expired or is no longer valid. Claude Code may not start with it.', slotLabel(account, t))
+          : t('The token of {0} has expired, was revoked or is missing. Claude Code may not start with it. To use the account again, remove it, then add the new token.', slotLabel(account, t)),
+      ),
+      ...(canSignInAgain(account) ? [again] : []),
+      anyway,
+    );
+    if (choice === again) {
+      void vscode.commands.executeCommand('cswapManager.signInAgain', { slot: account.slot });
+    }
+    return choice === anyway;
+  }
+
+  /**
    * The terminal's own process is cswap (no shell in between), so nothing is interpolated into a
    * command line: arguments are a fixed verb plus a validated slot number. Claude Code runs in the
    * project folder, so the folder must be trusted, and the guarded terminal keeps a `claude` program
    * placed in the project from being found instead of the real one (cswap uses `shutil.which`).
    */
-  private async startRun(args: readonly string[], name: string, chosenFolder?: vscode.WorkspaceFolder): Promise<void> {
+  private async startRun(args: readonly string[], name: string, account: Account | undefined, chosenFolder?: vscode.WorkspaceFolder): Promise<void> {
     if (!vscode.workspace.isTrusted) {
       const manage = t('Manage Workspace Trust');
       const choice = await vscode.window.showWarningMessage(t('Claude Code is started in this folder, so the folder must be trusted first.'), manage);
       if (choice === manage) {
         void vscode.commands.executeCommand('workbench.trust.manage');
       }
+      return;
+    }
+    if (account !== undefined && !(await this.mayStart(account))) {
       return;
     }
     const resolution = await this.deps.resolver.resolve();

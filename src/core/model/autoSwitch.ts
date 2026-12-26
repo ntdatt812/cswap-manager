@@ -50,6 +50,15 @@ function text(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
+/**
+ * cswap's reason code. cswap gives `active-idle` both when Claude Code is idle and when the network is
+ * down; since 1.8 its `detail` tells them apart, and the latter is kept as `active-offline`.
+ */
+function noSwitchReason(raw: Record<string, unknown>): string | undefined {
+  const reason = text(raw['reason']);
+  return reason === 'active-idle' && /cannot reach the network/.test(text(raw['detail']) ?? '') ? 'active-offline' : reason;
+}
+
 function parseAutoEvent(raw: unknown): AutoEvent | undefined {
   if (!isRecord(raw) || typeof raw['event'] !== 'string') {
     return undefined;
@@ -64,7 +73,7 @@ function parseAutoEvent(raw: unknown): AutoEvent | undefined {
         toSlot: slotOf(raw['to']),
       });
     case 'no-switch':
-      return compact<AutoEvent>({ kind: 'no-switch', reason: text(raw['reason']) });
+      return compact<AutoEvent>({ kind: 'no-switch', reason: noSwitchReason(raw) });
     case 'all-exhausted':
       return compact<AutoEvent>({ kind: 'all-exhausted', earliestResetAt: text(raw['earliestResetAt']) });
     case 'error':

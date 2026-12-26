@@ -1,7 +1,8 @@
 import type { Account, AccountsSnapshot } from '../model/types';
 import { needsSignIn, canSignInAgain } from '../model/accountPolicy';
-import { accountName, hasUnavailableUsage, usableAgainText, type PresentationOptions, type TooltipModel, type TooltipRow, type Translate } from './accountTree';
+import { accountName, usableAgainText, type PresentationOptions, type TooltipModel, type TooltipRow, type Translate } from './accountTree';
 import { availability, type Availability } from './format';
+import { hasUnavailableUsage } from './usageStatus';
 
 /** Whether an account can serve requests now: {@link Availability}, or `signIn` when its login cannot work. */
 export type AccountReadiness = Availability | { readonly state: 'signIn' };
@@ -88,19 +89,22 @@ export function usableAccountsText(snapshot: AccountsSnapshot, options: UsableTe
     : t('{0}/{1} usable, #{2} at {3}', usable, total, next.slot, (options.formatClock ?? options.formatDateTime)(next.at));
 }
 
-/** The same for a tooltip, in full, with the accounts that need signing in again. */
+/** The same for a tooltip, in full, with the accounts that need signing in again or a new token. */
 export function usableAccountsRows(snapshot: AccountsSnapshot, options: PresentationOptions): TooltipRow[] {
   const { t, now } = options;
   const { total, usable, unknown, next } = usableAccounts(snapshot, now);
   if (total < 2) {
     return [];
   }
+  const slots = (accounts: readonly Account[]) => accounts.map((account) => `#${account.slot}`).join(', ');
   const signIn = accountsToSignIn(snapshot, now);
+  const newToken = snapshot.accounts.filter((account) => inUse(account, snapshot) && !canSignInAgain(account) && needsSignIn(account, now)).sort((a, b) => a.slot - b.slot);
   const count = t('{0} of {1}', usable, total);
   return [
     { label: t('Usable now'), value: unknown === 0 ? count : t('{0} ({1} unknown)', count, unknown) },
     ...(next === undefined ? [] : [{ label: t('Usable next'), value: `#${next.slot} ${usableAgainText(next.at, options)}` }]),
-    ...(signIn.length === 0 ? [] : [{ label: t('Needs signing in again'), value: signIn.map((account) => `#${account.slot}`).join(', ') }]),
+    ...(signIn.length === 0 ? [] : [{ label: t('Needs signing in again'), value: slots(signIn) }]),
+    ...(newToken.length === 0 ? [] : [{ label: t('Needs a new token'), value: slots(newToken) }]),
   ];
 }
 

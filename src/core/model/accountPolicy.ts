@@ -34,7 +34,7 @@ export function isValidSlot(slot: number): boolean {
  * stop; such an account is offered for signing in again instead.
  */
 export function needsSignIn(account: Account, now: number): boolean {
-  if (account.usageStatus === 'relogin_required' || account.usageStatus === 'no_credentials') {
+  if (account.usageStatus === 'relogin_required' || account.usageStatus === 'no_credentials' || tokenRefused(account)) {
     return true;
   }
   const expiresAt = epochOf(account.loginExpiresAt);
@@ -54,11 +54,33 @@ export function isTokenPlaceholder(email: string): boolean {
 }
 
 /**
+ * An account added from a setup-token: cswap reads its usage from the headers of a 1-token request, or
+ * says that this is turned off (`setup-token`), or its address is cswap's placeholder. One with an
+ * address of the user's own is otherwise not told apart.
+ */
+export function isTokenAccount(account: Account): boolean {
+  return (
+    (account.usage ?? account.lastGoodUsage)?.source === 'headers' ||
+    account.usageError === 'setup-token' ||
+    (account.email !== undefined && isTokenPlaceholder(account.email))
+  );
+}
+
+/**
+ * The server refused the setup-token itself: it has expired or was revoked. cswap has nothing to renew
+ * it with. It says `relogin_required` once it has tried, which it does for the active account only; for
+ * another one it reports no more than the reading that failed.
+ */
+export function tokenRefused(account: Account): boolean {
+  return isTokenAccount(account) && (account.usageStatus === 'relogin_required' || (account.usageStatus === 'unavailable' && account.usageError === 'http-401'));
+}
+
+/**
  * Whether `cswap login <slot>` can sign the account in again: it refuses an API key (nothing to sign
  * in to) and an account added from a token, which records no account to sign in as.
  */
 export function canSignInAgain(account: Account): boolean {
-  return account.email !== undefined && !isTokenPlaceholder(account.email) && account.usageStatus !== 'api_key';
+  return account.email !== undefined && !isTokenAccount(account) && account.usageStatus !== 'api_key';
 }
 
 /** Account identity used to follow an account across slot changes: email plus organization. */

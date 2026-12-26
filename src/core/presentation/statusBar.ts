@@ -6,7 +6,7 @@ import {
   accountLevel,
   accountName,
   countdownDue,
-  hasUnavailableUsage,
+  usableAgainAt,
   usageRows,
   planText,
   relativeAge,
@@ -14,13 +14,13 @@ import {
   type TooltipModel,
   type TooltipRow,
 } from './accountTree';
-import { compactDuration, formatPercent, usageAgeMs, usageBar, windowLabel, fullestWindow, type UsageLevel } from './format';
+import { compactDuration, formatPercent, usageAgeMs, usageBar, windowLabel, fullestWindow, quotaUsedUp, type UsageLevel } from './format';
 import { epochOf } from '../model/time';
 import { countdownText } from '../../shared/countdown';
 import { planName } from './limits';
 import { withoutPassedResets } from './passedResets';
 import { usableAccountsRows, usableAccountsText } from './readiness';
-import { usageStatusText } from './usageStatus';
+import { hasUnavailableUsage, usageProblem, usageProblemInFull } from './usageStatus';
 import { sanitizeLabel } from '../security/redact';
 
 export type StatusBarMode = 'slot' | 'slotUsage' | 'nameUsage' | 'custom' | 'hidden';
@@ -117,8 +117,10 @@ function shorten(text: string): string {
 
 /** Concise usage: every window when there are at most two, otherwise only the fullest of the plan's own. */
 export function usageSummary(account: Account, options: PresentationOptions): string | undefined {
-  if (hasUnavailableUsage(account)) {
-    return usageStatusText(account.usageStatus, options.t);
+  const problem = usageProblem(account, options.now, options.t);
+  // A window at 100% says by itself that the quota is used up.
+  if (problem !== undefined && (hasUnavailableUsage(account) || (fullestWindow(account)?.pct ?? 0) < 100)) {
+    return problem.text;
   }
   const windows = account.usage?.windows ?? [];
   if (windows.length === 0) {
@@ -148,8 +150,9 @@ function tooltipFor(account: Account | undefined, state: AccountsState, options:
     if (plan !== undefined) {
       rows.push({ label: t('Plan'), value: plan });
     }
-    if (hasUnavailableUsage(account)) {
-      rows.push({ label: t('Usage status'), value: usageStatusText(account.usageStatus, t) });
+    const problem = usageProblem(account, options.now, t);
+    if (problem !== undefined) {
+      rows.push({ label: t('Usage status'), value: usageProblemInFull(problem) });
     }
     rows.push(...usageRows(account, options));
     const age = usageAgeMs(account, snapshot.capturedAt, options.now);
@@ -210,11 +213,12 @@ export function buildStatusBarModel(state: AccountsState, options: StatusBarOpti
     };
   }
 
-  const level = account === undefined ? 'unknown' : accountLevel(account, options.thresholds);
+  const level = account === undefined ? 'unknown' : accountLevel(account, options);
   const stale = options.freshness.freshness === 'stale';
   const slotText = account === undefined ? '#?' : `#${account.slot}`;
   const usage = account === undefined ? undefined : usageSummary(account, options);
   const fullest = account === undefined || hasUnavailableUsage(account) ? undefined : fullestWindow(account);
+  const usedUp = account !== undefined && quotaUsedUp(account, options.now) !== undefined;
   const has = (part: StatusBarPart) => options.parts.includes(part);
   const segments: string[] = [];
   if (has('slot')) {
@@ -229,13 +233,13 @@ export function buildStatusBarModel(state: AccountsState, options: StatusBarOpti
   }
   // The bar sits right before the percentage it draws, as one segment.
   const usageSegment = [
-    has('bar') && fullest?.pct !== undefined ? usageBar(fullest.pct, STATUS_BAR_BAR_WIDTH, options.barStyle, { icons: true }) : undefined,
+    has('bar') && fullest?.pct !== undefined && (!usedUp || fullest.pct >= 100) ? usageBar(fullest.pct, STATUS_BAR_BAR_WIDTH, options.barStyle, { icons: true }) : undefined,
     has('usage') && usage !== undefined ? sanitizeLabel(usage) : undefined,
   ].filter((piece): piece is string => piece !== undefined);
   if (usageSegment.length > 0) {
     segments.push(usageSegment.join(' '));
   }
-  const reset = epochOf(fullest?.resetsAt);
+  const reset = usedUp ? usableAgainAt(account, options.now) : epochOf(fullest?.resetsAt);
   if (has('reset') && reset !== undefined && reset > options.now) {
     segments.push(`↻ ${compactDuration(reset - options.now)}`);
   }

@@ -5,9 +5,10 @@ import type { Account, AccountsSnapshot, UsageWindow } from '../model/types';
 import { epochOf } from '../model/time';
 import { needsSignIn } from '../model/accountPolicy';
 import { isRecord } from '../model/json';
-import { hasUnavailableUsage, loginDue } from './accountTree';
+import { loginDue } from './accountTree';
+import { hasUnavailableUsage } from './usageStatus';
 import { inUse } from './readiness';
-import { fullestWindow, clamp } from './format';
+import { fullestWindow, clamp, quotaUsedUp } from './format';
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -109,23 +110,37 @@ export function readNoticeRecords(value: unknown): NoticeRecord[] {
 
 export interface UsageAlert {
   readonly account: Account;
-  /** The window that limits the account (the fullest one, as on the status bar). */
-  readonly window: UsageWindow;
+  /** The window that limits the account (the fullest one, as on the status bar); absent when its quota is used up without a full window saying so. */
+  readonly window?: UsageWindow;
   readonly pct: number;
+  /** When a used-up quota comes back, when cswap says so. */
+  readonly until?: number;
   /** Once per account, window and reset period. */
   readonly notice: NoticeRecord;
 }
 
 /**
- * The active account's limiting window when its usage is at or above `alertPct` (0 = off). Nothing
- * when the usage is not available, or when the window's reset time has passed (an old reading).
+ * The active account's limiting window when its usage is at or above `alertPct` (0 = off), or that its
+ * quota is used up whatever its figures say ({@link quotaUsedUp}). Nothing when the usage is not
+ * available, or when the window's reset time has passed (an old reading).
  */
 export function usageAlert(snapshot: AccountsSnapshot, alertPct: number, now: number): UsageAlert | undefined {
   const account = activeAccount(snapshot);
-  if (!(alertPct > 0) || account === undefined || hasUnavailableUsage(account)) {
+  if (!(alertPct > 0) || account === undefined) {
     return undefined;
   }
-  const window = fullestWindow(account);
+  const usedUp = quotaUsedUp(account, now);
+  // The last reading's window too: a full one was alerted about by its name, and must not be again.
+  const window = fullestWindow(usedUp === undefined ? account : { ...account, usage: account.usage ?? account.lastGoodUsage });
+  const full = usedUp !== undefined && (window?.pct ?? 0) >= 100 && (epochOf(window?.resetsAt) ?? Infinity) > now;
+  if (usedUp !== undefined && !full) {
+    const { until } = usedUp;
+    const id = `usage|${accountKey(account)}|used-up`;
+    return { account, pct: 100, ...(until === undefined ? { notice: { id, until: now + UNTIMED_NOTICE_MS } } : { until, notice: { id, at: until, until } }) };
+  }
+  if (hasUnavailableUsage(account) && !full) {
+    return undefined;
+  }
   const pct = window?.pct;
   const resetAt = epochOf(window?.resetsAt);
   if (window === undefined || pct === undefined || pct < alertPct || (resetAt !== undefined && resetAt <= now)) {
